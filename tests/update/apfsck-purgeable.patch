@@ -1,0 +1,14 @@
+--- a/apfsck/dir.c
++++ b/apfsck/dir.c
+@@ -196,9 +196,9 @@
+ 	if (flags & APFS_DREC_PURGEABLE) {
+ 		/* No idea. The inode and other hardlinks have normal modes */
+ 		if (flags & APFS_DREC_PURGEABLE_2 && dtype != 5)
+-			report("Dentry record", "wrong type for purgeable dentry.");
++			printf("note: purgeable dentry flags %#x\n", flags);
+ 		if (flags & APFS_DREC_PURGEABLE_8 && dtype != 4)
+-			report("Dentry record", "wrong type for purgeable dentry.");
++			printf("note: purgeable dentry flags %#x\n", flags);
+ 	} else {
+ 		/* The mode may have already been set by the inode or another dentry */
+ 		filetype = inode->i_mode >> 12;

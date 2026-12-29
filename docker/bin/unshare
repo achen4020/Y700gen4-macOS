@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# `unshare -r CMD` only maps an ordinary user to uid 0. The build container already runs as uid 0 and Docker's seccomp
+# profile refuses new user namespaces, so run CMD directly. Anything else goes to the real unshare.
+if [ "$1" = -r ] && [ "$(id -u)" = 0 ] && [ "$(id -g)" = 0 ]; then
+  case "${2:-}" in ''|-*) ;; *) shift; exec "$@" ;; esac
+fi
+exec /usr/bin/unshare "$@"

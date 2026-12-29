@@ -1,0 +1,22 @@
+# Sources, device data, firmware and build products never belong here
+/src/
+/upstream-oneplus/
+/out/
+/logs/
+*.img
+*.bin
+*.BIN
+*.mbn
+*.acdb
+*.acf
+*.pack
+*.dtb
+*.efi
+*.dmg
+*.aea
+*.ipsw
+*.zst
+*.sparse
+*.log
+.DS_Store
+__pycache__/

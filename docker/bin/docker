@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""docker shim for the build container: the build scripts bind-mount /root/... of "the host", which here is the
+volume y700-build-root. Rewrite those -v options to volume subpath mounts; pass everything else through."""
+import os, sys
+VOLUME, REAL = 'y700-build-root', '/usr/bin/docker'
+args, out, i = sys.argv[1:], [], 0
+if args[:1] == ['run']:
+    while i < len(args):
+        a = args[i]
+        if a in ('-v', '--volume'):
+            src, dst, *opt = args[i + 1].split(':')
+            src = os.path.realpath(src)
+            if not src.startswith('/root/'):
+                sys.exit(f'docker shim: {src} is outside the build volume')
+            m = f'type=volume,src={VOLUME},dst={dst},volume-subpath={src[6:]},volume-nocopy'
+            out += ['--mount', m + (',readonly' if 'ro' in opt else '')]
+            i += 2
+        else:
+            out.append(a)
+            i += 1
+    args = out
+os.execv(REAL, [REAL, *args])

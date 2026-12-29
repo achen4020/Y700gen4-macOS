@@ -1,0 +1,68 @@
+# Y700gen4-macOS
+
+在联想拯救者 Y700 四代国行版（**TB322FC**，骁龙 8 Elite / SM8750P）上原生运行 macOS 27.3.1，并与原厂 Android 16 双系统共存。
+
+*Native macOS 27.3.1 on the Lenovo Legion Y700 Gen 4 (TB322FC), dual-booting with stock Android. Source, patches and build scripts only, no images. If you are an AI agent asked to install this, start with [AGENTS.md](AGENTS.md).*
+
+本项目把 [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS)（TB322FU）适配到 TB322FC。它又基于 [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)。绝大部分工作来自这两个项目。
+
+> **这是实验性移植，操作不当可能清空数据或让平板无法开机。**
+> - 只在**一台** 16 GB / 512 GB 的 TB322FC 上成功过，**没有在空白机器上从头走通**
+> - 需要解锁 bootloader、获取 root、改分区表。首次安装**会清空 Android 用户数据**
+> - 仓库不含也不提供 macOS 镜像、联想固件或可直接刷入的文件，没有 Release
+
+## 让 AI 帮你安装
+
+需要一台 Apple Silicon Mac、Docker Desktop、`adb`、`fastboot`，以及能在 Mac 上执行命令的 AI 编程助手。目前的脚本只在 Apple Silicon Mac 上用过。
+
+```sh
+git clone https://github.com/achen4020/Y700gen4-macOS.git
+cd Y700gen4-macOS
+```
+
+在这个目录里启动 AI 助手，把下面这段发给它：
+
+```text
+请先完整阅读 AGENTS.md 和 docs/INSTALL.md，再读 docs/NOTES.md。
+然后只做只读检查，告诉我这台平板是否符合条件、缺哪些文件、哪些步骤会清空数据。
+没有我的明确同意，不要重启平板、写分区、刷 boot 或修改脚本里的检查。
+```
+
+## 功能现状
+
+| 功能 | 状态 |
+|---|---|
+| 桌面、Metal 图形加速、触控、屏幕键盘 | 可用 |
+| 2 倍缩放、自动旋转、声音 | 可用 |
+| H.264 / HEVC 硬件编解码 | 可用。720p 逐帧核对正确 |
+| Wi-Fi、USB 外设、SD 卡 | 可用。接外设时要拔掉连电脑的数据线 |
+| 充电与电量显示 | 可用。充电上限功能无效，快充头未测 |
+| 睡眠与唤醒 | 旧版驱动下测过两轮，只能用电源键唤醒，未进入深度断电 |
+| 开机选择 macOS / Android | 可用，默认 Android，倒计时 10 秒 |
+| 状态栏显示 CPU、GPU、机身温度 | 可用 |
+| 蓝牙配对、麦克风、摄像头、关机充电、Apple 账户 | 未测或未适配 |
+
+**已知问题**
+
+- **偶尔丢失一个 CPU 核心，平板自动重启，未解决。** 换用上游 v1.0.0 驱动后的两次启动中出现过 1 次。丢核心后，看门狗约 30 秒内重启平板，未保存的内容会丢。详见[排查记录](docs/NOTES.md#偶尔丢失-cpu-核心后自动重启)
+- 换用 v1.0.0 驱动后，触控、声音、旋转和睡眠尚未重新测试。更稳妥的选择是 v0.17.0 内核的组合，见[安装说明](docs/INSTALL.md#6-构建启动文件)
+- 系统卷和启动文件必须成对使用，不能用系统自带的“软件更新”升级
+
+## 目录
+
+| 位置 | 内容 |
+|---|---|
+| [AGENTS.md](AGENTS.md) | 给 AI 助手的规则：先读什么、哪些操作必须先问机主 |
+| [docs/INSTALL.md](docs/INSTALL.md) | 从检查机型到双系统启动的完整步骤，以及恢复方法 |
+| [docs/NOTES.md](docs/NOTES.md) | TB322FC 与 TB322FU 的差异、改动原因、踩坑和实测数据 |
+| [docs/UPSTREAM.md](docs/UPSTREAM.md) | 用到的上游版本和取舍 |
+| [patches/](patches/) | 对 miaoyu 源码 `29b27ce` 的全部改动 |
+| [docker/](docker/) | 构建环境和构建入口 |
+| [scripts/](scripts/) | 制作镜像、分区、写入、读回核对、调试 |
+| [tests/](tests/) | 视频解码、Wi-Fi、exFAT 等测试 |
+
+## 许可与致谢
+
+本仓库原创内容使用 [BSD-2-Clause-Patent](LICENSE)，第三方内容沿用各自的许可证，见 [NOTICE](NOTICE)。构建产物含 Apple、联想、高通的文件，**只能在自己的设备上使用，不得分发**。请自行确认在你所在地区运行 macOS 的许可条件。
+
+感谢 yzddmr6、miaoyu114514-coder、UniXNU、Droid-VM、lenzhang 以及上游 NOTICE 中列出的所有贡献者。本项目与 Apple、联想、高通、一加没有关联。
