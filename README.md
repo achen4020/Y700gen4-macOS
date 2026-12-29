@@ -2,7 +2,7 @@
 
 在联想拯救者 Y700 四代国行版（**TB322FC**，骁龙 8 Elite / SM8750P）上原生运行 macOS 27.3.1，并与原厂 Android 16 双系统共存。
 
-*Native macOS 27.3.1 on the Lenovo Legion Y700 Gen 4 (TB322FC), dual-booting with stock Android. Source, patches and build scripts only, no images. If you are an AI agent asked to install this, start with [AGENTS.md](AGENTS.md).*
+*Native macOS 27.3.1 on the Lenovo Legion Y700 Gen 4 (TB322FC), dual-booting with stock Android. Source, patches and build scripts only, no images. If you are an AI agent asked to install this, start with [AGENTS.md](AGENTS.md). Use at your own risk, see the [disclaimer](DISCLAIMER.md#disclaimer).*
 
 本项目把 [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS)（TB322FU）适配到 TB322FC。它又基于 [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)。绝大部分工作来自这两个项目。
 
@@ -39,7 +39,8 @@ cd Y700gen4-macOS
 在这个目录里启动 AI 助手，把下面这段发给它：
 
 ```text
-请先完整阅读 AGENTS.md 和 docs/INSTALL.md，再读 docs/NOTES.md。
+请先完整阅读 DISCLAIMER.md、AGENTS.md 和 docs/INSTALL.md，再读 docs/NOTES.md。
+先把免责声明的要点告诉我，等我明确接受后再继续。
 然后只做只读检查，告诉我这台平板是否已解锁、是否符合条件、缺哪些文件、哪些步骤会清空数据。
 如果还没有解锁，先向我说明失去保修、清空数据等后果，不要替我解锁。
 没有我的明确同意，不要重启平板、写分区、刷 boot 或修改脚本里的检查。
@@ -70,6 +71,7 @@ cd Y700gen4-macOS
 | 位置 | 内容 |
 |---|---|
 | [AGENTS.md](AGENTS.md) | 给 AI 助手的规则：先读什么、哪些操作必须先问机主 |
+| [DISCLAIMER.md](DISCLAIMER.md) | 免责声明（中文、英文） |
 | [docs/INSTALL.md](docs/INSTALL.md) | 从检查机型到双系统启动的完整步骤，以及恢复方法 |
 | [docs/NOTES.md](docs/NOTES.md) | TB322FC 与 TB322FU 的差异、改动原因、踩坑和实测数据 |
 | [docs/UPSTREAM.md](docs/UPSTREAM.md) | 用到的上游版本和取舍 |
@@ -77,6 +79,12 @@ cd Y700gen4-macOS
 | [docker/](docker/) | 构建环境和构建入口 |
 | [scripts/](scripts/) | 制作镜像、分区、写入、读回核对、调试 |
 | [tests/](tests/) | 视频解码、Wi-Fi、exFAT 等测试 |
+
+## 免责声明
+
+**本项目按现状提供，不作任何保证，使用后果由你自行承担。** 在适用法律允许的范围内，作者和贡献者不对设备损坏、数据丢失、失去保修或其他任何损失负责，包括由 AI 助手操作造成的损失。作者不提供 macOS 和固件，不承诺技术支持或救砖，也与任何付费刷机、成品镜像无关。
+
+安装前请阅读完整的[免责声明](DISCLAIMER.md)。不接受请不要使用。
 
 ## 许可与致谢
 
