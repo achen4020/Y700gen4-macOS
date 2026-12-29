@@ -42,6 +42,10 @@ Other third-party material
   tests/gpu-device/lazy.py rewrites a test header of onepluspad-2pro-macos in
   a temporary folder; the header itself is not included.
 
+  docs/images/desktop.jpg is a screenshot of the running system, shown for
+  illustration only. The macOS interface, icons and wallpaper belong to Apple
+  and their respective owners and are not covered by the licences here.
+
 Licences
   Original code and documents          BSD-2-Clause-Patent
   Everything listed above              as stated there; texts in LICENSES/

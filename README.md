@@ -6,6 +6,10 @@
 
 本项目把 [miaoyu114514-coder/Y700-macOS](https://github.com/miaoyu114514-coder/Y700-macOS)（TB322FU）适配到 TB322FC。它又基于 [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)。绝大部分工作来自这两个项目。
 
+![TB322FC 上运行的 macOS 27.3.1 桌面，打开了“关于本机”](docs/images/desktop.jpg)
+
+*TB322FC 实机截图，2026-12-29。序列号已遮盖。macOS 界面、图标和壁纸的版权归 Apple 及各自所有者，不在本仓库许可证范围内。*
+
 > **这是实验性移植，操作不当可能清空数据或让平板无法开机。**
 > - 只在**一台** 16 GB / 512 GB 的 TB322FC 上成功过，**没有在空白机器上从头走通**
 > - 需要获取 root、改分区表。首次安装**会清空 Android 用户数据**
