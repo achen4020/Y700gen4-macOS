@@ -17,7 +17,8 @@
 
 ## 风险
 
-- 第 7 步**清空 Android 用户数据**（照片、应用、文件），先备份到平板以外的地方
+- 解锁 bootloader 会**失去联想保修、清空数据且不可恢复**，见[第 0 步](#0-解锁和-root)
+- 第 7 步**再次清空 Android 用户数据**（照片、应用、文件），先备份到平板以外的地方
 - 第 7、8 步写分区表，出错可能要用 9008 模式和原厂包救砖。没有把握就不要做
 - 默认账户和密码是上游公开的，且自动登录。首次进入 macOS 后应立即修改
 - 默认构建打开 USB 调试 root 终端，连接的电脑可以完全控制平板。只接可信电脑，稳定后按[第 10 步](#10-验证与收尾)关闭
@@ -26,18 +27,67 @@
 
 - Apple Silicon Mac、Docker Desktop（内存建议 8 GB 以上）、`adb`、`fastboot`、Python 3.11 以上、带 macOS 26.2 SDK 的 Xcode 命令行工具
 - 足够的磁盘空间。两个系统版本的 Apple 文件和系统盘各占几十 GB，建议预留 150 GB（估计值）
-- 平板已解锁、已 root、运行 Android 16 的 B 槽，电量充足
+- 平板**已解锁、已 root**（见第 0 步），运行 Android 16 的 B 槽，电量充足
 
 构建命令大多接了 `| tee`，会掩盖退出码。先在 shell 里执行 `set -o pipefail`，每一步成功后再做下一步。
+
+## 0. 解锁和 root
+
+已经解锁并取得 root 的平板跳到第 1 步。本节根据联想和 KernelSU 的官方说明整理。原机在使用本项目之前就已解锁，没有留下操作记录，因此本节**未复验**，有出入时以官方页面和联想邮件为准。
+
+### 解锁的后果
+
+以下来自[联想官网解锁页面](https://www.zui.com/iunlock)（2026-12-29 查看）：
+
+- **失去保修**：不再适用联想保修政策，不再享受免费维修和退换货
+- **不可恢复**：解锁过程不可逆，设备无法恢复到锁定状态
+- **清空数据**：删除全部应用、数据和设置
+- **不能再用系统更新**：无法通过 FOTA 升级到最新的 ZUI
+- **风险自负**：安装非官方系统可能导致设备无法正常工作，甚至过热损坏硬件，联想不承担责任
+
+据此推断，以及 Android 设备的一般情况（未向联想求证，也未逐项测试）：
+
+- 之后屏幕、电池、主板等故障很可能都要自费维修，即使与刷机无关。刷回原厂系统也不会恢复保修
+- 启动时会显示已解锁的警告。拿到平板的人可以刷入其他系统，不要存放敏感数据
+- 银行、支付、部分游戏和版权视频应用可能拒绝运行或降低画质
+- **不要尝试重新上锁。** 系统被改动后上锁，可能导致平板无法启动
+
+### 申请和解锁
+
+由机主本人操作：
+
+1. 备份平板上的全部数据，确认能接受以上后果
+2. 在[联想官网解锁页面](https://www.zui.com/iunlock)选择“Lenovo平板”，登录联想账号，提交序列号和邮箱。页面注明拯救者系列填序列号后 8 位
+3. 等待邮件中的解锁文件 `sn.img`。新上市的设备可能还不能申请，部分设备可能不支持。一个账号每年最多申请三台。QQ 邮箱可能拦截邮件，Gmail 可能收不到
+4. 按联想的平板教程解锁：
+
+```sh
+adb reboot bootloader
+fastboot flash unlock sn.img
+fastboot oem unlock-go          # 执行后立即清空数据并重启，约 3–5 分钟
+```
+
+解锁文件按序列号申请，不要使用别人的文件，也不要公开自己的。解锁后重新完成 Android 初始化并打开 USB 调试。
+
+### 获取 root
+
+原机使用 KernelSU，按[官方安装说明](https://kernelsu.org/zh_CN/guide/installation.html)操作。要点：
+
+- 使用 **LKM 模式**，只修补 `init_boot`，不替换内核。第 2 步要求 `boot_b` 是未改动的原厂镜像
+- 修补的 `init_boot` 必须来自与平板当前版本完全一致的原厂包。先保存原文件，出问题时可以刷回
+- 只刷当前使用的 `_b` 槽
+- 在管理器里给 Shell（`com.android.shell`）授权，否则 `adb shell su` 会失败
 
 ## 1. 只读检查
 
 ```sh
-adb -s $SN shell 'getprop ro.product.model; getprop ro.boot.slot_suffix; getprop ro.build.version.incremental'
+adb -s $SN shell 'getprop ro.product.model; getprop ro.boot.slot_suffix; getprop ro.build.version.incremental; getprop ro.boot.flash.locked; getprop ro.boot.verifiedbootstate'
 adb -s $SN shell "su -c 'id; blockdev --getsize64 /dev/block/sda; ls -l /dev/block/by-name/ | grep -E \"userdata|unixnu|macos\"; cat /sys/devices/soc0/soc_id'"
 ```
 
-应为 `TB322FC`、`_b`、`uid=0`、`507376566272`、soc_id `639`。根据分区决定从哪里开始：
+**先看解锁状态**：`ro.boot.flash.locked` 应为 `0`，`ro.boot.verifiedbootstate` 应为 `orange`。不是就停下来，回到第 0 步。
+
+其余应为 `TB322FC`、`_b`、`uid=0`、`507376566272`、soc_id `639`。根据分区决定从哪里开始：
 
 | 现状 | 起点 |
 |---|---|
