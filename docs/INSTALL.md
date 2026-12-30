@@ -130,16 +130,26 @@ git clone --branch v0.15.0 --depth 1 https://github.com/yzddmr6/onepluspad-2pro-
 git clone --branch v1.0.0 --depth 1 https://github.com/yzddmr6/onepluspad-2pro-macos.git upstream-v100
 git clone https://github.com/yzddmr6/TurnipMetal.git turnipmetal-v100
 git -C turnipmetal-v100 checkout ccfdb6065efaf92800ea349ca9f4d16937202f92
+git clone --branch v1.0.1 --depth 1 https://github.com/yzddmr6/onepluspad-2pro-macos.git upstream-v101
+git clone --branch v1.1.0 --depth 1 https://github.com/yzddmr6/onepluspad-2pro-macos.git upstream-v110
+git clone https://github.com/yzddmr6/TurnipMetal.git turnipmetal-v101
+git -C turnipmetal-v101 checkout 20f51840c8c2849e208c6e60def9065c5ec51d14
+git clone https://github.com/yzddmr6/TurnipMetal.git turnipmetal-v110
+git -C turnipmetal-v110 checkout 39d81f482b9b9487c342f113470ca6cd59a47a90
+git -C upstream-v101 rev-parse HEAD    # c19de4b5e850b762a1ce3d471b4d2b8133ddfad8
+git -C upstream-v110 rev-parse HEAD    # 7e6ee045c7da64aacc8f24fb7ec8e6a7ea2e34e0
 get() { v=$1; shift; gh release download "$v" -R yzddmr6/onepluspad-2pro-macos -D "prebuilt/$v" "$@"; }
 get v0.14.0 -p 'erhai-prebuilt-*' -p prebuilt-manifest.json -p PREBUILT-SHA256SUMS
 get v0.15.0 -p erhai-prebuilt-kernel.tar.zst -p erhai-prebuilt-userland.tar.zst
 get v0.17.0 -p erhai-prebuilt-kernel.tar.zst
 get v1.0.0 -p erhai-prebuilt-kernel.tar.zst -p erhai-prebuilt-userland.tar.zst
+get v1.0.1 -p erhai-prebuilt-kernel.tar.zst -p erhai-prebuilt-userland.tar.zst
+get v1.1.0 -p erhai-prebuilt-kernel.tar.zst
 (cd prebuilt/v0.14.0 && grep -v installer.img PREBUILT-SHA256SUMS | shasum -a 256 -c -)
 cd ../..
 ```
 
-没有 `gh` 就从上游 Releases 页面下载同名文件。v0.15.0 及以后的归档由构建脚本核对 SHA-256。
+没有 `gh` 就从上游 Releases 页面下载同名文件。v0.15.0 及以后的归档由构建脚本核对 SHA-256。上游 v1.1.0 撤回后重新发布过，提交或摘要对不上时不要继续。
 
 ## 4. 准备本机固件
 
@@ -245,12 +255,15 @@ docker run --rm -v y700-build-root:/root:ro -v "$PWD/out:/o" y700-fetch:local sh
 
 ## 6. 构建启动文件
 
-两种组合都配 27.3.1 系统盘。建议先用稳妥版，两个都做好以便切换。
+几种组合都配 27.3.1 系统盘，可以互相替换。建议先用稳妥版，再做一个较新的以便切换。
 
 | 名称 `V` | 内容 | `Y700_KERNEL` |
 |---|---|---|
 | `metal-m2731`（稳妥） | v0.15.0 驱动 + v0.17.0 内核，在原机上检查的项目最多 | `v0.17.0` |
-| `metal-v100`（较新） | 再换上 v1.0.0 的内核、图形、视频、温控、存储驱动。两次启动中有一次自动重启 | `v1.0.0` |
+| `metal-v101`（较新） | 再换上 v1.0.1 的内核、图形、视频、温控、存储驱动和 `awdl0` 修复。原机连续运行约 16.7 小时（大部分时间在睡眠），没有自动重启 | `v1.0.1` |
+| `metal-v110`（最新） | 在 `metal-v101` 上换 v1.1.0 的内核、图形、存储驱动。原机只做过首次启动检查，结果正常 | `v1.1.0` |
+
+`Y700_KERNEL=v1.0.0` 仍可构建，但出现过一次自动重启，不建议使用。
 
 ```sh
 export V=metal-m2731 Y700_KERNEL=v0.17.0
@@ -407,7 +420,7 @@ python3 scripts/tablet_sh.py 'sw_vers; uname -v; sysctl hw.activecpu machdep.erh
 - 系统为 27.3.1（26C91），`hw.activecpu` 为 8
 - 启动 6 分钟后，`erhai_boot_guard` 应从 `armed` 变成 `healthy`
 - 字太小时运行 `python3 scripts/tablet_js.py scripts/display_set.js`，设为 2 倍缩放、横屏
-- 视频解码测试在 `tests/video/`：`gen.swift` 生成短片，`hwdec.swift` 逐帧核对
+- 视频解码测试在 `tests/video/`：`gen.swift`（参数：文件、`h264` 或 `hevc`、宽、高）生成短片，`hwdec.swift` 逐帧核对
 - 请机主试触控、声音、旋转、Wi-Fi 和外设。接外设前先拔掉连电脑的数据线
 - **修改默认密码**
 - 稳定后设 `Y700_USB_SHELL=0`，重新执行 `pack` 并更新 `macos_esp`，关闭 USB 调试终端

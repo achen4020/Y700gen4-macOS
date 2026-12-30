@@ -24,8 +24,8 @@ while let b = o.copyNextSampleBuffer() {
     guard st == 0, let p = img else { err += 1; if err < 4 { print("frame error", st) }; return }
     CVPixelBufferLockBaseAddress(p, .readOnly); defer { CVPixelBufferUnlockBaseAddress(p, .readOnly) }
     let n = Int((pts.seconds * 30).rounded()), y = CVPixelBufferGetBaseAddressOfPlane(p, 0)!.assumingMemoryBound(to: UInt8.self), w = CVPixelBufferGetBytesPerRowOfPlane(p, 0)
-    let x = ((n*8) % 1200 + 640) % 1280, bar = (n*8) % 1200 + 32
-    let g = [60, 360, 660].map { Int(y[$0*w + x]) }, h = Int(y[360*w + bar])
+    let W = CVPixelBufferGetWidth(p), H = CVPixelBufferGetHeight(p), x = ((n*8) % (W-80) + W/2) % W, bar = (n*8) % (W-80) + 32
+    let g = [H/12, H/2, H*11/12].map { Int(y[$0*w + x]) }, h = Int(y[H/2*w + bar])
     if g.allSatisfy({ abs($0 - 40 - n) <= 4 }) && abs(h - 220) <= 8 { ok += 1 } else { bad += 1; if bad < 4 { print("frame", n, "luma", g, "bar", h) } }
   }
   if rc != 0 { err += 1; if err < 4 { print("submit", rc) } }

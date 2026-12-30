@@ -17,10 +17,10 @@ index 28f01fc4ce29568a501c1216fea82e611fe0a589..1cfe9e19a6efb06e5ab3dfcf72e5c989
  
 diff --git a/patch_tb322fc_power_video.py b/patch_tb322fc_power_video.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..373f0817641bb29b7dd3ce927022cb79da310545
+index 0000000000000000000000000000000000000000..0f34a62c670847dec4d03a38a853f1587b261a7e
 --- /dev/null
 +++ b/patch_tb322fc_power_video.py
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,112 @@
 +#!/usr/bin/env python3
 +"""TB322FC: Lenovo video firmware, and a charge driver that only reads.
 +
@@ -102,7 +102,9 @@ index 0000000000000000000000000000000000000000..373f0817641bb29b7dd3ce927022cb79
 +
 +# The releases' video drivers, linked by y700_metal/link.py. The charge driver is the patched one of the Y700 base.
 +VIDEO = {'v0.15.0': '5a541e60d0def778509a2005f6ec971e33de454575b8b9a0ad09863beebe4cea',
-+         'v1.0.0': 'b9b4d32610f63f23e409c0cd77dc5769cdbf694c97d188a549e9e8721e861275'}
++         'v1.0.0': 'b9b4d32610f63f23e409c0cd77dc5769cdbf694c97d188a549e9e8721e861275',
++         'v1.0.1': 'b9b4d32610f63f23e409c0cd77dc5769cdbf694c97d188a549e9e8721e861275',
++         'v1.1.0': 'b9b4d32610f63f23e409c0cd77dc5769cdbf694c97d188a549e9e8721e861275'}
 +
 +
 +def video_release(path, release):
@@ -1199,10 +1201,10 @@ index 0000000000000000000000000000000000000000..28b0b6d5c3a15d3904bc4775c224d12d
 +  return differs;
 +}
 diff --git a/y700_metal/link.py b/y700_metal/link.py
-index 2970a2bf3d02d7b9ea1d51733de114eae8359e0f..1bbc60a7309377edbf11346dc327eff17c04b3ce 100644
+index 2970a2bf3d02d7b9ea1d51733de114eae8359e0f..b17b50eee5c01432f5f68a794d1ca4ca22c5602e 100644
 --- a/y700_metal/link.py
 +++ b/y700_metal/link.py
-@@ -4,21 +4,61 @@
+@@ -4,21 +4,83 @@
  from stage import *
  import runpy
  import display
@@ -1215,12 +1217,16 @@ index 2970a2bf3d02d7b9ea1d51733de114eae8359e0f..1bbc60a7309377edbf11346dc327eff1
 +# With Y700_KERNEL=v1.0.0 these are that release's. NativeUfs asks the thermal driver for a clock floor, so it links after it.
 +fresh={'Sm8750Gpu','Sm8750Video','Sm8750Thermal'} if v100 else set()
  excluded={'ErhaiPump','ErhaiPenCharger','ErhaiKeyboard','Sm8750Camera','Sm8750Dp'}
++AIRLINK=[('Sm8750AirLinkInterface.o','79526281b8498245993324d063988b65cc74f3979a7a586f27aebed3c645aee8',
++          'b8200f7457238a602d011b94cf5559588d95f188445df19d2614b3116473a4e0'),
++         ('Sm8750SkywalkQueues.o','b111c2f7678f0cb45c1d050b0000165cccdf1549f676392f654c00baa4ec11e7',
++          'df2a61fb7fe3414e9183100da785919315fc0c94682aac2897e017a836e872ea')]
 +def adsp(k):
 +    """v1.0.0's DSP service in the board's ErhaiAdsp: its kernel's sm8750_rpmh_proxy_arc takes the voter first, and the secure-call
 +    lock now keeps idle CPUs out of PSCI suspend (3d363530). The only board change is the size of adspslpi, as in patch_y700_touch.py."""
 +    sys.path.insert(0,str(root))
 +    from patch_tb322fc_power_video import words
-+    new,mine=newer/'native-kexts/ErhaiAdsp',k/'ErhaiAdsp'
++    new,mine=prior/'native-kexts/ErhaiAdsp',k/'ErhaiAdsp'
 +    differ={f.name for f in mine.glob('*.o') if f.read_bytes()!=(new/f.name).read_bytes()}
 +    assert differ=={'Sm8750Adsp.o'} and (new/'objects.json').read_bytes()==(mine/'objects.json').read_bytes()
 +    b=bytearray((new/'Sm8750Adsp.o').read_bytes())
@@ -1228,6 +1234,20 @@ index 2970a2bf3d02d7b9ea1d51733de114eae8359e0f..1bbc60a7309377edbf11346dc327eff1
 +    words(b,[(0x2dfc,0x52a0a104,0x52a07504)])   # mov w4, #0x5080000 -> #0x3a80000
 +    (mine/'Sm8750Adsp.o').write_bytes(b)
 +    print('PASS v1.0.0 DSP service with this board\'s adspslpi size')
++def airlink(k):
++    """v1.0.1's fixes of awdl0: 3cca0ab1 prepares the packets that Apple's Wi-Fi family takes from the TX pool (the system crashed on
++    some AWDL frames), c2646ec6 hides awdl0 from configd. Both are in objects that were the same from v0.15.0 to v1.0.0. The other
++    two stay v0.15.0's, like this board's Sm8750Wifi: 67acb65c added an argument to the call between them."""
++    new,mine=prior/'native-kexts/Sm8750AirLink',k/'Sm8750AirLink'
++    for name,was,now in AIRLINK:
++        assert (sha(mine/name),sha(new/name))==(was,now),name
++        shutil.copyfile(new/name,mine/name)
++    assert (new/'objects.json').read_bytes()==(mine/'objects.json').read_bytes()
++    a,b=(json.loads(d.with_suffix('.json').read_text()) for d in (mine,new))
++    assert {x for x in a.keys()|b.keys() if a.get(x)!=b.get(x)}=={'vtable'} and b['vtable'][0]==a['vtable']
++    assert [v['class'] for v in b['vtable'][1:]]==['Sm8750SkywalkPacketPool']
++    shutil.copyfile(new.with_suffix('.json'),mine.with_suffix('.json'))
++    print('PASS v1.0.1 awdl0 packet pool and hidden interface')
  def link():
      check()
      work.mkdir(exist_ok=True,parents=True)
@@ -1258,7 +1278,11 @@ index 2970a2bf3d02d7b9ea1d51733de114eae8359e0f..1bbc60a7309377edbf11346dc327eff1
 +        # Upstream 2ed0c141: Apple's game controller, disc image, WebDAV, L2TP and PPPoE extensions stay.
 +        assert tools!=up
 +        keep=tools/'kernel/config/desktop-kc-keep.txt'
-+        new=(root/'inputs/upstream-v100/kernel/config/desktop-kc-keep.txt').read_text()
++        new=(release/'kernel/config/desktop-kc-keep.txt').read_text()
++        if v110:
++            # EndpointSecurity is only of use with xprotectd and endpointsecurityd, which this board's system disk keeps off.
++            assert new.count('com.apple.iokit.EndpointSecurity\n')==1
++            new=new.replace('com.apple.iokit.EndpointSecurity\n','')
 +        added=set(new.split())-set(keep.read_text().split())
 +        assert len(added)==7 and not set(keep.read_text().split())-set(new.split()),added
 +        keep.write_text(new)
@@ -1266,7 +1290,7 @@ index 2970a2bf3d02d7b9ea1d51733de114eae8359e0f..1bbc60a7309377edbf11346dc327eff1
      fn=runpy.run_path(str(coll))['main']
      g=fn.__globals__
      names=[name for name in g['MODULES'] if name not in excluded]
-@@ -29,14 +69,18 @@ def link():
+@@ -29,14 +91,18 @@ def link():
      modules=list(pinned)
      at=modules.index('ErhaiAdsp')+1
      modules[at:at]=['ErhaiAudio','ErhaiAudioOutput','ErhaiBacklight','Sm8750Dpu','Sm8750Torch','Sm8750Sensors']
@@ -1287,7 +1311,7 @@ index 2970a2bf3d02d7b9ea1d51733de114eae8359e0f..1bbc60a7309377edbf11346dc327eff1
          if (src/name).is_dir():
              shutil.copytree(src/name,k/name,dirs_exist_ok=True)
          else:
-@@ -62,8 +106,17 @@ def link():
+@@ -62,8 +128,18 @@ def link():
          assert new==(old/'native-kexts/Sm8750Gpu'/p).read_bytes()
          f.write_bytes(new)
      assert 'TurnipMetalDevice' in (k/'Sm8750Gpu.json').read_text()
@@ -1296,13 +1320,14 @@ index 2970a2bf3d02d7b9ea1d51733de114eae8359e0f..1bbc60a7309377edbf11346dc327eff1
 +    import patch_tb322fc_power_video as tb322fc
 +    data=tb322fc.FW.read_bytes()
 +    assert (len(data),tb322fc.sha(data))==tb322fc.NEW
-+    tb322fc.video_release(k/'Sm8750Video/Sm8750Video.o','v1.0.0' if v100 else 'v0.15.0')
++    tb322fc.video_release(k/'Sm8750Video/Sm8750Video.o',kernel_release if v100 else 'v0.15.0')
 +    if v100:adsp(k)
++    if v101:airlink(k)
      display.display()
 -    print('v0.15.0 modules:',sorted(set(names)-legacy))
 +    fixes.fixes(k)
 +    print('v0.15.0 modules:',sorted(set(names)-legacy-fresh-({'NativeUfs'} if v100 else set())))
-+    if v100:print('v1.0.0 modules:',sorted(fresh|{'NativeUfs'}),'and the DSP service')
++    if v100:print(kernel_release,'modules:',sorted(fresh|{'NativeUfs'}),'and the DSP service')
      sys.argv=[str(coll),str(work),'--persistent-data']
      fn()
      print('PASS kernel collection',sha(work/'kernelcollection-persistent.bin'))
@@ -6861,26 +6886,37 @@ index 71de50995a3906d9e5a88018acc56b0da09840ce..f0c5c967e4e693f34f7aec0034a586e3
      print('PASS board payload',len(b),info['config'],sha(target))
  if __name__=='__main__':pack()
 diff --git a/y700_metal/stage.py b/y700_metal/stage.py
-index 4739fcffc28b2aa4b32f9a9c9b7119df45f634e7..78102478afa5f18f4f8b61dc5ed7b2d468fcc8e9 100644
+index 4739fcffc28b2aa4b32f9a9c9b7119df45f634e7..60d212e8a8098e6034fad95576af88633e7842d2 100644
 --- a/y700_metal/stage.py
 +++ b/y700_metal/stage.py
-@@ -8,18 +8,30 @@ here=Path(__file__).resolve().parent
+@@ -8,18 +8,41 @@ here=Path(__file__).resolve().parent
  root=here.parent
  up=Path(os.environ.get('Y700_UPSTREAM',root/'inputs/upstream-v015')).resolve()
  rev='c5dee36fa8637bc6b558168fc0609f5ae8750547'
 +# Y700_KERNEL=v0.17.0 takes only the kernel of that release, built from the same XNU; every driver stays as it is.
 +# Y700_KERNEL=v1.0.0 also takes that release's GPU, video, thermal and storage drivers with their Metal bundle and compiler
-+# (link.py says which); the display and the board's own drivers stay.
++# (link.py says which); the display and the board's own drivers stay. Y700_KERNEL=v1.0.1 is the same with that release's files
++# and its two fixes of awdl0. Y700_KERNEL=v1.1.0 takes that release's kernel, GPU and storage drivers (video and thermal are the same)
++# on top of v1.0.1's everything else: its Metal bundle draws ten bits a colour, which this board's display driver does not read.
 +kernels={'v0.15.0':(None,'4a88d72f443c2b4b6e577d0006839385de8358d4811183432e93fe68abddcd24'),
 +         'v0.17.0':('7c1f16175f6629d15e5b59303ecf31bc2a8bd8f5804b9756e2763a93937149a0','08c5069d5a732311a1100615295163e6de2b59a392be4701c7424675c57461b2'),
-+         'v1.0.0':('08d0fa9ff36ad39491529452c1014543316bfbe33720db476c86855c761afdd0','bbb53bb965c4cb1dab8972a0b5ad83664894b4d26610b4c00d9263ccb633ee03')}
-+USERLAND_V100='adaa1270552c7083c2c6f695b21d8d65293dd98897dc439b2e91a67bf3cc3d2f'
++         'v1.0.0':('08d0fa9ff36ad39491529452c1014543316bfbe33720db476c86855c761afdd0','bbb53bb965c4cb1dab8972a0b5ad83664894b4d26610b4c00d9263ccb633ee03'),
++         'v1.0.1':('f1ee82aa8391e9210ba12da35eae2715989969a9889f8b3eb936757770091519','a57644fd04229f524072bd34d933d569f0ecf60f35b2a8d0a3f19f8e675c1590'),
++         'v1.1.0':('2eb017359adba9418666b447e39bc51eee361e7653bb081f54323962538cdb66','ddf6d4355351d6031fc2dc01a5392102996205a4977bb851c8c62f4e08158b3d')}
++userlands={'v1.0.0':'adaa1270552c7083c2c6f695b21d8d65293dd98897dc439b2e91a67bf3cc3d2f',
++           'v1.0.1':'fcfcd4841b6eca100f1bb7767a7b9b2c8124857ea18c81002349560714ef67e5'}
 +kernel_release=os.environ.get('Y700_KERNEL','v0.15.0')
-+v100=kernel_release=='v1.0.0'
++v110=kernel_release=='v1.1.0'
++user_release='v1.0.1' if v110 else kernel_release   # of the Metal bundle, the video service, the DSP service and awdl0
++v100=user_release in userlands   # v1.0.0 or later
++v101=user_release=='v1.0.1'
++short=kernel_release[1:].replace('.','')
++release=root/'inputs'/('upstream-v'+short)   # the source of that release
  port=Path(os.environ.get('Y700_STAGE','/root/y700-port')).resolve()
  stage=Path(os.environ.get('Y700_METAL_STAGE',port/'metal-v015')).resolve()
  stock=stage/'pb'
-+newer=stage/'pb100' if v100 else stock   # the release of the GPU, video, thermal and storage drivers and the Metal bundle
++newer=stage/('pb'+short) if v100 else stock   # the release of the GPU, video, thermal and storage drivers
++prior=stage/('pb'+user_release[1:].replace('.','')) if v100 else stock   # the release of the Metal bundle, the DSP service and awdl0
  work=stage/'build'
  proj=stage/'project'
  old=port/'y700_sdhc'
@@ -6897,7 +6933,7 @@ index 4739fcffc28b2aa4b32f9a9c9b7119df45f634e7..78102478afa5f18f4f8b61dc5ed7b2d4
  sha=lambda f:hashlib.sha256(f.read_bytes()).hexdigest()
  def check_upstream():
      if not __debug__:raise RuntimeError('Assertions required')
-@@ -36,7 +48,7 @@ def check():
+@@ -36,7 +59,7 @@ def check():
      n,dt,rd,tc=struct.unpack_from('<4I',base)
      assert 1040+n+dt+rd+tc==len(base)
      assert base[1040:1040+n]==(old/'kernelcollection-persistent.bin').read_bytes()
@@ -6906,7 +6942,7 @@ index 4739fcffc28b2aa4b32f9a9c9b7119df45f634e7..78102478afa5f18f4f8b61dc5ed7b2d4
          (baseline/'scratch-project.img').read_bytes()+(baseline/'graphics.trustcache').read_bytes())
      assert all(tag in base for tag in (b'Y700DPU:',b'Y700Sdhc:',b'Y700Power: short press'))
  
-@@ -46,6 +58,14 @@ def zap_path():
+@@ -46,6 +69,14 @@ def zap_path():
      assert firmware.stat().st_size==12088
      return firmware
  
@@ -6921,7 +6957,7 @@ index 4739fcffc28b2aa4b32f9a9c9b7119df45f634e7..78102478afa5f18f4f8b61dc5ed7b2d4
  def prepare(source):
      check()
      stock.mkdir(parents=True,exist_ok=True)
-@@ -53,12 +73,22 @@ def prepare(source):
+@@ -53,12 +84,29 @@ def prepare(source):
                          ('userland','4a2b8e592b0c227a7bf48e66085403780bc18ba499a8afbd56e7e35d4e2e61c9')]:
          archive=source/f'erhai-prebuilt-{part}.tar.zst'
          assert sha(archive)==digest
@@ -6939,23 +6975,30 @@ index 4739fcffc28b2aa4b32f9a9c9b7119df45f634e7..78102478afa5f18f4f8b61dc5ed7b2d4
 +        assert sha(archive)==digest
 +        (stock/member).write_bytes(sp.check_output(['tar','--zstd','-xOf',archive,member]))
 +    if v100:
-+        users=root/'inputs/prebuilt'/kernel_release/'erhai-prebuilt-userland.tar.zst'
-+        assert sha(users)==USERLAND_V100
-+        shutil.rmtree(newer,ignore_errors=True)
-+        newer.mkdir()
-+        for each in (archive,users):unpack(each,newer)
++        folder=root/'inputs/prebuilt'/user_release
++        users=folder/'erhai-prebuilt-userland.tar.zst'
++        assert sha(users)==userlands[user_release]
++        for d in {newer,prior}:
++            shutil.rmtree(d,ignore_errors=True)
++            d.mkdir()
++        unpack(archive,newer)
++        if prior!=newer:
++            other=folder/'erhai-prebuilt-kernel.tar.zst'
++            assert sha(other)==kernels[user_release][0]
++            unpack(other,prior)
++        unpack(users,prior)
 +        assert sha(newer/member)==kernel
 +    assert sha(stock/member)==kernel
 +    print('PASS v0.15.0 source and both release archives, kernel of',kernel_release)
  def project():
      check()
      proj.mkdir(parents=True,exist_ok=True)
-@@ -76,14 +106,14 @@ def project():
+@@ -76,14 +124,14 @@ def project():
      for src,dest in [('MacOS/NativeAdrenoMetal','MacOS/TurnipMetal'), ('MacOS/libvulkan_freedreno.dylib','Resources/libAdrenoCompiler.dylib'), ('Resources/gpu-build.json','Resources/compiler.identity'), ('NativeAdrenoMetal.bundle','TurnipMetal.bundle')]:
          data=data.replace(src,dest)
      for name in ['graphics/', 'utilities/install/usr/local/bin/erhai-bench','utilities/install/System/Library/Video/Plug-Ins/Sm8750VideoService.bundle/']:
 -        data=data.replace(str(core)+'/'+name,str(stock)+'/'+name)
-+        data=data.replace(str(core)+'/'+name,str(newer)+'/'+name)
++        data=data.replace(str(core)+'/'+name,str(prior)+'/'+name)
      data=data.replace('Resources/libAdrenoCompiler.dylib"\n"volume" = "Project"\n"mode" = 420','Resources/libAdrenoCompiler.dylib"\n"volume" = "Project"\n"mode" = 493')
      after=tomllib.loads(data)['file']
      changes=[b['path'] for a,b in zip(before,after,strict=True) if a!=b]
@@ -6963,11 +7006,11 @@ index 4739fcffc28b2aa4b32f9a9c9b7119df45f634e7..78102478afa5f18f4f8b61dc5ed7b2d4
          if a!=b:
              assert b['volume']=='Project' and Path(b['source']).is_file()
 -            assert any(Path(b['source']).is_relative_to(parent) for parent in (stock,identity))
-+            assert any(Path(b['source']).is_relative_to(parent) for parent in (newer,identity))
++            assert any(Path(b['source']).is_relative_to(parent) for parent in (prior,identity))
      assert sum('TurnipMetal.bundle/' in p for p in changes)==5
      assert 'NativeAdrenoMetal.bundle' not in data and 'libvulkan_freedreno.dylib' not in data
      recipe.write_text(data)
-@@ -130,7 +160,8 @@ def scan():
+@@ -130,7 +178,8 @@ def scan():
      trust=trust_gate.make_trust(inventory['records'],(vol/'apple.trustcache').read_bytes())
      (proj/'graphics.trustcache').write_bytes(trust)
      def rows(d):
@@ -6977,7 +7020,7 @@ index 4739fcffc28b2aa4b32f9a9c9b7119df45f634e7..78102478afa5f18f4f8b61dc5ed7b2d4
      a=rows(json.loads((baseline/'inventory.json').read_bytes()))
      b=rows(inventory)
      diff={json.loads(x)['path'] for x in a^b}
-@@ -138,7 +169,9 @@ def scan():
+@@ -138,7 +187,9 @@ def scan():
      assert all('NativeAdrenoMetal.bundle' not in p for p in paths)
      for name in ('MacOS/TurnipMetal','Resources/libAdrenoCompiler.dylib'):
          assert any(p.endswith('TurnipMetal.bundle/Contents/'+name) for p in paths)
@@ -7152,10 +7195,10 @@ index 0000000000000000000000000000000000000000..4a5a3bcb80d8ee6aa2cbb3f709927c93
 +  std::puts("PASS DTIM policy turns and key frame name");
 +}
 diff --git a/y700_metal/test_upstream.py b/y700_metal/test_upstream.py
-index e263d04bfceb3a64a782668d5c9667bf678bae4f..d4cdf171a5cdf3e4aeace6e13204dbfa59409605 100644
+index e263d04bfceb3a64a782668d5c9667bf678bae4f..dca88d24576ec141fbc1840d325859b53cf40ee1 100644
 --- a/y700_metal/test_upstream.py
 +++ b/y700_metal/test_upstream.py
-@@ -1,27 +1,49 @@
+@@ -1,27 +1,56 @@
  #!/usr/bin/env python3
  # SPDX-License-Identifier: BSD-2-Clause-Patent
 -"""Run selected upstream host-only suites in a fresh snapshot, no connected hardware."""
@@ -7167,14 +7210,21 @@ index e263d04bfceb3a64a782668d5c9667bf678bae4f..d4cdf171a5cdf3e4aeace6e13204dbfa
 -def run(name):
 +suites=[(up,rev,names)]
 +if v100:
-+    tm=root/'inputs/turnipmetal-v100'
-+    os.environ['TURNIPMETAL']=str(tm)
-+    suites=[(root/'inputs/upstream-v100','4c19514fc7847b5dd0d81e6828c0347e28923fb3',
++    tm=root/'inputs'/('turnipmetal-v'+user_release[1:].replace('.',''))
++    commits={'v1.0.0':('4c19514fc7847b5dd0d81e6828c0347e28923fb3','ccfdb6065efaf92800ea349ca9f4d16937202f92'),
++             'v1.0.1':('c19de4b5e850b762a1ce3d471b4d2b8133ddfad8','20f51840c8c2849e208c6e60def9065c5ec51d14'),
++             'v1.1.0':('7e6ee045c7da64aacc8f24fb7ec8e6a7ea2e34e0','20f51840c8c2849e208c6e60def9065c5ec51d14')}[kernel_release]
++    # The release's own tests want the commit it pins; its kernel part is the same as in the bundle's release.
++    os.environ['TURNIPMETAL']=str(root/'inputs'/('turnipmetal-v'+short))
++    suites=[(release,commits[0],
 +             'gpu-sm8750-power gpu-sm8750-rpmh gpu-bin-selection gpu-device gpu-bandwidth-votes gpu-opp-policy gpu-hang-recovery '
 +             'gpu-cold-recovery gpu-idle gpu-sysctl gpu-ceiling gpu-a830-units gpu-sm8750-platform adsp-glink-return adsp-ports '
 +             'thermal-channels thermal-envelope-governor ufs-root-publication ufs-sleep-clocks ufs-smmu-takeover ufs-async-queue '
-+             'ufs-reset ufs-auto-hibern8 ufs-coherent-dma video-bringup video-irq'.split()),
-+            (tm,'ccfdb6065efaf92800ea349ca9f4d16937202f92','page-tables hazards retirement notifications pipeline-variants'.split())]
++             'ufs-reset ufs-auto-hibern8 ufs-coherent-dma video-bringup video-irq'.split()+
++             ('video-zerocopy video-encode'.split() if v101 else [])+(['wifi-awdl-abi','wifi-airlink'] if v101 and not v110 else [])+
++             ('kernel-stuck-cpu kernel-cpuidle-level kernel-pdc-wake kernel-pm-wake-cancel kernel-reset-cause kernel-pmic-log '
++              'kernel-panic-record kernel-orderly-reboot kernel-rtc-read'.split() if v110 else [])),
++            (tm,commits[1],'page-tables hazards retirement notifications pipeline-variants'.split())]
 +def run(job):
 +    src,name,command=job
      with tempfile.TemporaryDirectory(dir=stage) as out:
@@ -7463,7 +7513,7 @@ index 0000000000000000000000000000000000000000..8e11cd6fea630942b828efdaab3f3711
 +    command,*rest=sys.argv[1:]
 +    {'copy':copy,'main':swap,'isc':lambda p,o:swap(p,o,True),'check':check}[command](*rest)
 diff --git a/y700_metal/verify.py b/y700_metal/verify.py
-index fe6287036af5efad7a19be4398c075fc49191394..66a28a7c4cc82dc9991985c35fd1325ad597b5fc 100644
+index fe6287036af5efad7a19be4398c075fc49191394..3023f22a13087418ef5a9aa8806f9587e5ecf44c 100644
 --- a/y700_metal/verify.py
 +++ b/y700_metal/verify.py
 @@ -18,7 +18,8 @@ kernel=b[1040:1040+kc]
@@ -7481,7 +7531,7 @@ index fe6287036af5efad7a19be4398c075fc49191394..66a28a7c4cc82dc9991985c35fd1325a
  print('PASS exact Y700 length, release kernel, disk geometry, Project logical image and trust cache')
  raw=(proj/'project.img').read_bytes()
 -graphics=stock/'graphics/TurnipMetal.bundle/Contents'
-+graphics=newer/'graphics/TurnipMetal.bundle/Contents'
++graphics=prior/'graphics/TurnipMetal.bundle/Contents'
  assert plistlib.loads((graphics/'Info.plist').read_bytes())['CFBundleExecutable']=='TurnipMetal'
  files=[p for p in graphics.rglob('*') if p.is_file()]
  assert len(files)==5
@@ -7494,7 +7544,7 @@ index fe6287036af5efad7a19be4398c075fc49191394..66a28a7c4cc82dc9991985c35fd1325a
      assert tok in args and tok.encode() in b[16:1040]+tree,tok
  assert not args.intersection({'yl=1','ygd=8','ygu=1','sm8750-gpu-cohtest=1'})
  d=work/'native-kexts/Sm8750Dpu'
-@@ -74,6 +75,30 @@ for pc,n in [(0xedc,1904),(0xee8,3040),(0x2cd4,7616),(0x3c44,3),(0x9e0c,1904),(0
+@@ -74,6 +75,35 @@ for pc,n in [(0xedc,1904),(0xee8,3040),(0x2cd4,7616),(0x3c44,3),(0x9e0c,1904),(0
      assert flip[pc].endswith('#'+hex(n)),(hex(pc),flip[pc])
  for pc in (0x1664,0x16a8,0x1718,0x172c,0x17ac,0x17bc,0xaee8,0xaf00,0xaf28,0xb010,0xb024,0xb05c,0xb2f8,0xb374):
      assert flip[pc].startswith('udiv '),flip[pc]
@@ -7508,7 +7558,7 @@ index fe6287036af5efad7a19be4398c075fc49191394..66a28a7c4cc82dc9991985c35fd1325a
 +if v100:
 +    text=lambda f:sp.check_output(['llvm-objdump','-dr','--no-show-raw-insn',f],text=True).splitlines()[2:]
 +    # Only this board's words differ from the release's objects.
-+    a,b=(text(d/'native-kexts/ErhaiAdsp/Sm8750Adsp.o') for d in (newer,work))
++    a,b=(text(d/'native-kexts/ErhaiAdsp/Sm8750Adsp.o') for d in (prior,work))
 +    assert [(x.split()[-3:],y.split()[-3:]) for x,y in zip(a,b,strict=True) if x!=y]==[(['#0x5080000',';','=84410368'],['#0x3a80000',';','=61341696'])]
 +    for name in ('Sm8750Gpu','Sm8750Thermal'):
 +        changed={f.name for f in (newer/'native-kexts'/name).rglob('*.o') if f.read_bytes()!=(work/'native-kexts'/name/f.relative_to(newer/'native-kexts'/name)).read_bytes()}
@@ -7517,7 +7567,12 @@ index fe6287036af5efad7a19be4398c075fc49191394..66a28a7c4cc82dc9991985c35fd1325a
 +    assert not args.intersection({'sm8750-llcc-island=0'}) and {'ml-timeout-debug-ack=0','cs-native4k-threads=6'}<=args
 +    for tag in (b'com.apple.filesystems.webdav',b'com.apple.nke.l2tp',b'com.apple.nke.pppoe',b'AppleMetalOpenGLRenderer',b'Sm8750ThermalHidService'):
 +        assert tag in kernel,tag
-+    print('PASS v1.0.0 GPU, video, thermal, storage and DSP objects with this board\'s words only')
++    names={f.name for f in (work/'native-kexts/Sm8750AirLink').glob('*.o') if f.read_bytes()!=(stock/'native-kexts/Sm8750AirLink'/f.name).read_bytes()}
++    assert names==({'Sm8750AirLinkInterface.o','Sm8750SkywalkQueues.o'} if v101 else set()),names
++    assert (b'Sm8750SkywalkPacketPool\0' in kernel)==v101
++    for tag in (b'the PMIC\'s resets, newest first:',b'NativeUfs: WriteBooster:'):assert (tag in kernel)==v110,tag
++    assert b'com.apple.iokit.EndpointSecurity' not in kernel
++    print('PASS',kernel_release,'GPU, video, thermal, storage and DSP objects with this board\'s words only')
 +app=port/'apps/menu/install/Applications/ErhaiStatus.app/Contents'
 +for item in (app/'MacOS/ErhaiStatus',*(app/'Resources'/(l+'.lproj/Localizable.strings') for l in ('en','zh-Hans'))):
 +    assert raw.count(item.read_bytes())==1,item
