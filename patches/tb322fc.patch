@@ -995,10 +995,35 @@ index f03a51734ffa389de44e02d1524a31c09904b681..4ad92039392309568b2cd3529e3ea874
  "cust.bar.netSingle" = "单行图标";
  "cust.bar.netDual" = "上下行双排";
 diff --git a/y700_av/build.py b/y700_av/build.py
-index 6d22a2b08224e6a97018d220d1606d0ba1079dea..2bd373e754d91f50167b33fe3ded2cc98fe9660d 100644
+index 6d22a2b08224e6a97018d220d1606d0ba1079dea..a5eef7bed17b503c944a68e9af8cdeb9d89cecc5 100644
 --- a/y700_av/build.py
 +++ b/y700_av/build.py
-@@ -109,13 +109,25 @@ def profiles():
+@@ -40,10 +40,15 @@ def patch(path,sha,words,calls=None,bl=False):
+         assert sy+16*n==st and len(b)==st+sz
+         offset,num=struct.unpack_from('<II',b,sec+56)
+         rel=list(struct.iter_unpack('<II',b[offset:offset+num*8]))
++        added={}
+         for pc,name in calls.items():
+             assert struct.unpack_from('<I',b,base+pc)[0]==0x94000000
+             idx=[i for i,(addr,info) in enumerate(rel) if addr==pc and info>>24==0x2d]
+             assert len(idx)==1
++            if name in added:   # one undefined symbol for all its calls
++                rel[idx[0]]=(pc,0x2d000000|added[name])
++                continue
++            added[name]=n
+             rel[idx[0]]=(pc,0x2d000000|n)
+             b[st:st]=struct.pack('<IBBHQ',sz,1,0,0,0)
+             label=b'_'+name.encode()+b'\0'
+@@ -51,7 +56,7 @@ def patch(path,sha,words,calls=None,bl=False):
+         b.extend(bytes(-len(b)%8))
+         struct.pack_into('<III',b,sym+12,n,st,len(b)-st)
+         count=struct.unpack_from('<I',b,dys+28)[0]
+-        struct.pack_into('<I',b,dys+28,count+len(calls))
++        struct.pack_into('<I',b,dys+28,count+len(added))
+         for i,pair in enumerate(rel):struct.pack_into('<II',b,offset+8*i,*pair)
+     if bl:
+         # Use a short name in both consumers to keep the existing boot command head and ADT sizes.
+@@ -109,13 +114,25 @@ def profiles():
  def build_graph(d):
      profiles()
      acdb=Path(os.environ.get('Y700_ACDB',W.parent/'stock.acdb')).read_bytes()
@@ -1042,11 +1067,3011 @@ index f51bd47754b1dc41e6b8ea0674facbd283cf0797..7ef275ab1bff0c07d0df6c688fba7ad8
  typedef uint32_t CGDirectDisplayID,CGDisplayChangeSummaryFlags;
  #define kCGNullDirectDisplay 0
  #define kCGDisplayBeginConfigurationFlag 1
+diff --git a/y700_menu/Nt36523.h b/y700_menu/Nt36523.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e362fbc7d6371db28e87af13d62772078a5ad8c5
+--- /dev/null
++++ b/y700_menu/Nt36523.h
+@@ -0,0 +1,227 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/* Starts the NT36523 of the TB322FC (two cascaded chips without flash) in steps short enough to go between two frames.
++ * The register sequence is that of upstream's drivers/board/erhai/touch/Nt36536Protocol.h (miaoyu114514-coder/Y700-macOS v1.0.1),
++ * which follows drivers/input/touchscreen/nt36536/nt36536.c of linux-sm8750; what differs is the image's layout, read from its
++ * header as patch_y700_touch.py does for the system's driver, and the axes, which this panel does not turn.
++ * The including file provides TouchSpiTiming.h's functions and touch_now_us(). */
++#ifndef Y700_NT36523_H
++#define Y700_NT36523_H
++#include "TouchSpiTiming.h"
++
++static inline uint64_t touch_now_us(void);
++
++#define NVT_IMAGE_BYTES    253952u
++#define NVT_SETTLE_US      500000u
++#define NVT_REPORT         0x130900u
++#define NVT_HOST_COMMAND   0x130950u
++#define NVT_RESET_STATE    0x130960u
++#define NVT_FIRMWARE_INFO  0x130978u
++#define NVT_BOOTLOADER     0x1fb43eu
++#define NVT_AUTO_COPY      0x1fc825u
++#define NVT_TOUCH_BYTES    65u
++
++enum nvt_state { NVT_SETTLE, NVT_IDENTIFY, NVT_LOAD, NVT_COPY, NVT_BOOT, NVT_READY, NVT_FAILED };
++
++struct nvt {
++    struct touch_spi *spi;
++    const uint8_t *image;
++    struct { uint32_t address, offset, size, crc; } part[4];
++    enum nvt_state state;
++    unsigned at_part, at, polls;
++    uint64_t due;
++    int wide, bad_reports;
++    const char *failed;
++    uint8_t answer[8];
++};
++
++static inline void nvt_page(struct touch_spi *spi, uint32_t address)
++{
++    int high = 1;
++    touch_spi_begin(spi);
++    touch_spi_set(spi, TOUCH_SPI_MOSI, 1);
++    touch_spi_write_byte(spi, 0xff, &high, 1);
++    touch_spi_write_byte(spi, (uint8_t)(address >> 15), &high, 1);
++    touch_spi_write_byte(spi, (uint8_t)(address >> 7), &high, 1);
++    touch_spi_end(spi);
++}
++
++static inline void nvt_write(struct touch_spi *spi, uint32_t address, const uint8_t *data, unsigned size)
++{
++    int high = 1;
++    nvt_page(spi, address);
++    touch_spi_begin(spi);
++    touch_spi_set(spi, TOUCH_SPI_MOSI, 1);
++    touch_spi_write_byte(spi, (uint8_t)(0x80u | (address & 0x7fu)), &high, 1);
++    for (unsigned n = 0; n < size; ++n) touch_spi_write_byte(spi, data[n], &high, 1);
++    touch_spi_end(spi);
++}
++
++static inline void nvt_word(struct touch_spi *spi, uint32_t address, uint32_t value, unsigned size)
++{
++    uint8_t data[4];
++    for (unsigned n = 0; n < size; ++n) data[n] = (uint8_t)(value >> (8 * n));
++    nvt_write(spi, address, data, size);
++}
++
++static inline void nvt_read(struct touch_spi *spi, uint32_t address, uint8_t *data, unsigned size)
++{
++    int high = 0;
++    nvt_page(spi, address);
++    touch_spi_begin(spi);
++    touch_spi_set(spi, TOUCH_SPI_MOSI, 0);
++    touch_spi_write_byte(spi, (uint8_t)(address & 0x7fu), &high, 0);
++    touch_spi_write_byte(spi, 0, &high, 0);
++    touch_spi_pace(spi);
++    for (unsigned n = 0; n < size; ++n) data[n] = touch_spi_read_byte(spi);
++    touch_spi_end(spi);
++}
++
++static inline void nvt_bootloader_reset(struct touch_spi *spi)
++{
++    nvt_word(spi, NVT_BOOTLOADER, 0x69, 1);
++    touch_sleep_ms(5);
++}
++
++static inline uint32_t nvt_u32(const uint8_t *p)
++{
++    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
++}
++
++/* 0 if the image is not laid out as this chip's. */
++static inline int nvt_begin(struct nvt *t, struct touch_spi *spi, const uint8_t *image, uint32_t bytes)
++{
++    const uint32_t end = 0x100000u;
++    *t = (struct nvt){.spi = spi, .image = image, .due = touch_now_us() + NVT_SETTLE_US};
++    if (bytes != NVT_IMAGE_BYTES) return 0;
++    for (unsigned n = 0; n < 2; ++n) {
++        t->part[n].offset = nvt_u32(image + 12 * n);
++        t->part[n].address = nvt_u32(image + 12 * n + 4);
++        t->part[n].size = nvt_u32(image + 12 * n + 8) + 1;
++        t->part[n].crc = nvt_u32(image + 24 + 4 * n);
++        if (t->part[n].address != end * n || t->part[n].size > 0x20000u || t->part[n].offset > bytes - t->part[n].size) return 0;
++    }
++    for (unsigned n = 2; n < 4; ++n) {              /* two copies of the header's halves behind the data */
++        t->part[n].address = nvt_u32(image + 0xf0) + 0x100 * (n - 2);
++        t->part[n].offset = 0x100 * (n - 2);
++        t->part[n].size = 0x100;
++    }
++    return t->part[2].address == end + t->part[1].size;
++}
++
++static inline enum nvt_state nvt_fail(struct nvt *t, const char *step)
++{
++    t->failed = step;
++    return t->state = NVT_FAILED;
++}
++
++/* One piece of the start, up to about 5 ms. Call again until it is ready or failed; nothing is done before due. */
++static inline enum nvt_state nvt_step(struct nvt *t)
++{
++    struct touch_spi *spi = t->spi;
++    const uint64_t now = touch_now_us();
++    if (t->state >= NVT_READY || now < t->due) return t->state;
++    switch (t->state) {
++    case NVT_SETTLE: {
++        const uint8_t zeros[6] = {0, 0, 0, 0, 0, 0};
++        nvt_bootloader_reset(spi);
++        nvt_write(spi, 0x1fb104, zeros, sizeof(zeros));
++        /* The trim page stays selected between the dummy write and the read. */
++        touch_spi_begin(spi);
++        touch_spi_exchange_byte(spi, 0x04, 0);
++        touch_spi_exchange_byte(spi, 0, 0);
++        for (unsigned n = 0; n < 6; ++n) t->answer[n] = touch_spi_exchange_byte(spi, 0, 0);
++        touch_spi_end(spi);
++        const uint8_t *id = t->answer;
++        if (id[0] != 0x15 || id[1] != 0x0e || id[3] != 0x23 || id[4] != 0x65 || id[5] != 0x03) return nvt_fail(t, "trim");
++        return t->state = NVT_IDENTIFY;
++    }
++    case NVT_IDENTIFY:
++        nvt_read(spi, 0x1fb12c, t->answer, 1);
++        if (t->answer[0] & 1) return nvt_fail(t, "cascade");
++        nvt_bootloader_reset(spi);
++        for (unsigned n = 0; n < 2; ++n) {
++            const uint32_t reg = 0x1fcc30 + 16 * n;
++            nvt_word(spi, reg, t->part[n].address, 3);
++            nvt_word(spi, reg + 4, t->part[n].size - 1, 3);
++            nvt_word(spi, reg + 8, t->part[n].crc, 4);
++        }
++        nvt_word(spi, NVT_AUTO_COPY, 0x56, 1);
++        t->at_part = t->at = 0;
++        return t->state = NVT_LOAD;
++    case NVT_LOAD: {
++        const uint32_t left = t->part[t->at_part].size - t->at, size = left < 1024 ? left : 1024;
++        nvt_write(spi, t->part[t->at_part].address + t->at, t->image + t->part[t->at_part].offset + t->at, size);
++        t->at += size;
++        if (size == left) {
++            t->at = 0;
++            if (++t->at_part == 4) {
++                t->polls = 0;
++                t->state = NVT_COPY;
++            }
++        }
++        return t->state;
++    }
++    case NVT_COPY:                                  /* 200 polls, 1 ms after each that is not done */
++        nvt_read(spi, NVT_AUTO_COPY, t->answer, 1);
++        if (t->answer[0]) {
++            if (++t->polls >= 200) return nvt_fail(t, "copy");
++            t->due = now + 1000;
++            return t->state;
++        }
++        nvt_word(spi, NVT_RESET_STATE, 0, 1);
++        nvt_word(spi, NVT_HOST_COMMAND, 0xae, 1);
++        nvt_word(spi, 0x1fb50d, 1, 1);
++        t->polls = 0;
++        t->due = now + 10000;
++        return t->state = NVT_BOOT;
++    case NVT_BOOT: {                                /* 11 polls, 10 ms before each */
++        uint8_t info[13];
++        nvt_read(spi, NVT_RESET_STATE, t->answer, 1);
++        if (t->answer[0] < 0xa0 || t->answer[0] > 0xaf) {
++            if (++t->polls >= 11) return nvt_fail(t, "boot");
++            t->due = now + 10000;
++            return t->state;
++        }
++        nvt_read(spi, NVT_FIRMWARE_INFO, info, sizeof(info));
++        if ((unsigned)info[0] + info[1] != 255) return nvt_fail(t, "info");
++        t->wide = info[12] == 0xf1;                 /* tenths of a pixel in 16 bits, else pixels in 12 */
++        t->bad_reports = 0;
++        return t->state = NVT_READY;
++    }
++    default:
++        return t->state;
++    }
++}
++
++/* Reads a report. 1: *down and, with a finger on it, the first contact's place on the panel. 0: nothing to go by. -1: the
++ * firmware says it stopped (four reports in a row): start again. */
++static inline int nvt_report(struct nvt *t, int width, int height, int *down, int *px, int *py)
++{
++    uint8_t r[NVT_TOUCH_BYTES], sum = 0;
++    nvt_read(t->spi, NVT_REPORT, r, sizeof(r));
++    int recovery = 1, watchdog = 1;
++    for (unsigned n = 0; n < 6; ++n) {
++        recovery &= r[n] == 0x77;
++        watchdog &= r[n] == 0xfd || r[n] == 0xfe;
++    }
++    if (recovery || watchdog) return ++t->bad_reports >= 4 ? -1 : 0;
++    for (unsigned n = 0; n < sizeof(r); ++n) sum = (uint8_t)(sum + r[n]);
++    if (sum) return 0;
++    t->bad_reports = 0;
++    *down = 0;
++    unsigned best = 99;
++    for (unsigned slot = 0; slot < 10; ++slot) {
++        const uint8_t *p = r + 6 * slot;
++        const unsigned id = p[0] >> 3, status = p[0] & 7u;
++        if (!id || id > 10 || (status != 1 && status != 2) || id >= best) continue;
++        const int x = t->wide ? ((p[1] << 8) | p[2]) / 10 : (p[1] << 4) | (p[3] >> 4);
++        const int y = t->wide ? ((p[3] << 8) | p[4]) / 10 : (p[2] << 4) | (p[3] & 15);
++        if (x >= width || y >= height) continue;
++        best = id;
++        *down = 1;
++        *px = x;
++        *py = y;
++    }
++    return 1;
++}
++#endif
+diff --git a/y700_menu/TouchSpiTiming.h b/y700_menu/TouchSpiTiming.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..3bdd2d3a3944e5eb9844d292e5e85bbe3fad542b
+--- /dev/null
++++ b/y700_menu/TouchSpiTiming.h
+@@ -0,0 +1,123 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/* SPI mode 0 bytes over GPIO, for a touch controller. Header only, C and C++, no C library.
++ * The including file provides struct touch_spi and the functions declared first: TouchSpiTlmm.h does for the TLMM, a model does
++ * in the host tests. */
++#ifndef SM8750_TOUCH_SPI_TIMING_H
++#define SM8750_TOUCH_SPI_TIMING_H
++#include <stdint.h>
++
++struct touch_spi;
++enum touch_spi_pin { TOUCH_SPI_MISO, TOUCH_SPI_MOSI, TOUCH_SPI_CLK, TOUCH_SPI_CS };
++
++static inline void touch_spi_set(struct touch_spi *spi, enum touch_spi_pin pin, int high);
++/* The pin's input register: bit 0 is the level. */
++static inline uint32_t touch_spi_get(struct touch_spi *spi, enum touch_spi_pin pin);
++/* Every write so far has reached the pins. */
++static inline void touch_spi_barrier(struct touch_spi *spi);
++/* One half cycle: after the last write has reached the pins, after it was only queued, after the load that returned sample. */
++static inline void touch_spi_pace(struct touch_spi *spi);
++static inline void touch_spi_pace_queued(struct touch_spi *spi);
++static inline void touch_spi_pace_loaded(struct touch_spi *spi, uint32_t sample);
++static inline void touch_delay_us(unsigned us);
++static inline void touch_sleep_ms(unsigned ms);
++
++/* Input levels seen on the bus, one bit per pin in touch_spi_pin's order. */
++struct touch_spi_levels {
++    unsigned high, low, mismatched;
++};
++
++/* Compute minimum cntvct_el0 ticks for one SPI Mode 0 half-cycle (+1 tick guarantees >= the half cycle
++ * across counter tick boundaries). */
++static inline uint64_t touch_spi_half_cycle_ticks(uint64_t cntfrq_hz, unsigned max_hz)
++{
++    if (!cntfrq_hz || !max_hz) return 2;
++    const uint64_t half_cycle_ns = (500000000ULL + max_hz - 1) / max_hz;
++    if (cntfrq_hz > (UINT64_MAX - 999999999ULL) / half_cycle_ns) return 2;
++    return (cntfrq_hz * half_cycle_ns + 999999999ULL) / 1000000000ULL + 1;
++}
++
++/* Pure-TX byte: skips MISO reads and redundant MOSI writes when consecutive bits match. queued: only the controller samples
++ * these edges, so they need not have reached the pins before the next one is paced.
++ * Precondition: CS=0, CLK=0, MOSI matches *mosi_high. Leaves CLK=0 without trailing low pace. */
++static inline void touch_spi_write_byte(struct touch_spi *spi, uint8_t tx, int *mosi_high, int queued)
++{
++    for (unsigned i = 0; i < 8; ++i) {
++        const int bit = (tx & 0x80u) != 0;
++        if (bit != *mosi_high) {
++            touch_spi_set(spi, TOUCH_SPI_MOSI, bit);
++            *mosi_high = bit;
++        }
++        if (queued) touch_spi_pace_queued(spi);
++        else touch_spi_pace(spi);
++        touch_spi_set(spi, TOUCH_SPI_CLK, 1);
++        if (queued) touch_spi_pace_queued(spi);
++        else touch_spi_pace(spi);
++        touch_spi_set(spi, TOUCH_SPI_CLK, 0);
++        tx = (uint8_t)(tx << 1);
++    }
++}
++
++/* Pure-RX byte: MOSI stays low across the entire payload read.
++ * Precondition: CS=0, CLK=0 held low >= half-cycle (first MISO bit settled), MOSI=0.
++ * On Device-nGnRnE TLMM mappings the load orders behind the rising clock, and touch_spi_pace_loaded() anchors the high phase
++ * on the returned value, so no barrier is needed before MISO is sampled.
++ * Leaves CLK=0 held low >= half-cycle so consecutive calls stream seamlessly. */
++static inline uint8_t touch_spi_read_byte(struct touch_spi *spi)
++{
++    uint8_t rx = 0;
++    for (unsigned i = 0; i < 8; ++i) {
++        touch_spi_set(spi, TOUCH_SPI_CLK, 1);
++        const uint32_t sample = touch_spi_get(spi, TOUCH_SPI_MISO);
++        touch_spi_pace_loaded(spi, sample);
++        rx = (uint8_t)((rx << 1) | (sample & 1u));
++        touch_spi_set(spi, TOUCH_SPI_CLK, 0);
++        touch_spi_pace(spi);
++    }
++    return rx;
++}
++
++static inline void touch_spi_sample(struct touch_spi *spi, struct touch_spi_levels *levels, unsigned expected_outputs)
++{
++    unsigned now = 0;
++    for (unsigned n = TOUCH_SPI_MISO; n <= TOUCH_SPI_CS; ++n) now |= (touch_spi_get(spi, (enum touch_spi_pin)n) & 1u) << n;
++    levels->high |= now;
++    levels->low |= ~now & 0xfu;
++    levels->mismatched |= (now ^ expected_outputs) & 0xeu;
++}
++
++/* Both directions at once, every edge on the pins before it is paced; levels, unless null, collects what the bus shows. */
++static inline uint8_t touch_spi_exchange_byte(struct touch_spi *spi, uint8_t tx, struct touch_spi_levels *levels)
++{
++    uint8_t rx = 0;
++    for (unsigned i = 0; i < 8; ++i) {
++        const int bit = (tx & 0x80u) != 0;
++        const unsigned mosi = bit ? 1u << TOUCH_SPI_MOSI : 0u;
++        touch_spi_set(spi, TOUCH_SPI_MOSI, bit);
++        touch_spi_pace(spi);
++        if (levels) touch_spi_sample(spi, levels, mosi);
++        touch_spi_set(spi, TOUCH_SPI_CLK, 1);
++        touch_spi_pace(spi);
++        if (levels) touch_spi_sample(spi, levels, mosi | 1u << TOUCH_SPI_CLK);
++        rx = (uint8_t)((rx << 1) | (touch_spi_get(spi, TOUCH_SPI_MISO) & 1u));
++        touch_spi_set(spi, TOUCH_SPI_CLK, 0);
++        tx = (uint8_t)(tx << 1);
++    }
++    return rx;
++}
++
++static inline void touch_spi_begin(struct touch_spi *spi)
++{
++    touch_spi_set(spi, TOUCH_SPI_CS, 0);
++    touch_spi_barrier(spi);
++    touch_delay_us(2);
++}
++
++static inline void touch_spi_end(struct touch_spi *spi)
++{
++    touch_spi_pace(spi);
++    touch_spi_set(spi, TOUCH_SPI_CS, 1);
++    touch_spi_barrier(spi);
++    touch_delay_us(2);
++}
++
++#endif
+diff --git a/y700_menu/TouchSpiTlmm.h b/y700_menu/TouchSpiTlmm.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd5fe8cb5ecb9e6d5b7a92e440547276645dab5d
+--- /dev/null
++++ b/y700_menu/TouchSpiTlmm.h
+@@ -0,0 +1,80 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/* TouchSpiTiming.h's pins on the TLMM, paced by cntvct_el0. C and C++; the including file defines the two delays. */
++#ifndef SM8750_TOUCH_SPI_TLMM_H
++#define SM8750_TOUCH_SPI_TLMM_H
++#include "TouchSpiTiming.h"
++
++struct touch_spi {
++    volatile uint32_t *regs[4];     /* each pin's TLMM page in touch_spi_pin's order, mapped Device-nGnRnE */
++    uint64_t half_cycle_ticks;
++};
++
++static inline void touch_spi_set(struct touch_spi *spi, enum touch_spi_pin pin, int high)
++{
++    spi->regs[pin][1] = high ? 2 : 0;
++}
++
++static inline uint32_t touch_spi_get(struct touch_spi *spi, enum touch_spi_pin pin)
++{
++    return spi->regs[pin][1];
++}
++
++static inline void touch_spi_barrier(struct touch_spi *spi)
++{
++    (void)spi;
++    __builtin_arm_dsb(0xf);
++}
++
++/* A pin's control word: GPIO, no pull, drive in the register's steps; the other bits stay as found. Bits 11 and 12: a pin
++ * another subsystem can own is taken for this one. */
++static inline uint32_t touch_tlmm_gpio(uint32_t found, unsigned drive, int output)
++{
++    return (found & ~0x3ffu) | (drive << 6) | (output ? 1u << 9 : 0u) | ((found & (1u << 11)) ? (1u << 12) : 0u);
++}
++
++static inline uint64_t touch_cntvct(void)
++{
++    uint64_t v;
++    __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(v) :: "memory");
++    return v;
++}
++
++/* ARM DDI 0487 B2.3.4 / B2.7.2 / D11.2.2: Device-nGnRnE orders LDR MISO behind STR CLK, and
++ * a control dependency on the loaded value followed by ISB orders MRS CNTVCT_EL0 strictly
++ * after the load completes without a separate DSB SY. */
++static inline uint64_t touch_cntvct_after(uint32_t dep)
++{
++    uint64_t v;
++    __asm__ volatile(
++        "cbz %w1, 1f\n"
++        "1:\n"
++        "isb\n"
++        "mrs %0, cntvct_el0"
++        : "=&r"(v)
++        : "r"(dep)
++        : "memory");
++    return v;
++}
++
++/* For edges only the controller samples. Device-nGnRnE writes reach the TLMM in order, and it takes one in 56 ns, more than the
++ * 41.7 ns half cycle of 12 MHz, so edges that queue up on the way stay far enough apart; a DSB for each costs 506 ns (both
++ * measured on an OPD2413 with cntvct_el0). */
++static inline void touch_spi_pace_queued(struct touch_spi *spi)
++{
++    const uint64_t start = touch_cntvct();
++    while (touch_cntvct() - start < spi->half_cycle_ticks) {}
++}
++
++static inline void touch_spi_pace(struct touch_spi *spi)
++{
++    touch_spi_barrier(spi);
++    touch_spi_pace_queued(spi);
++}
++
++static inline void touch_spi_pace_loaded(struct touch_spi *spi, uint32_t sample)
++{
++    const uint64_t start = touch_cntvct_after(sample);
++    while (touch_cntvct() - start < spi->half_cycle_ticks) {}
++}
++
++#endif
+diff --git a/y700_menu/Y700Menu.c b/y700_menu/Y700Menu.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fa004d94701f9daf404e4da9aae7ca0124d4fb6
+--- /dev/null
++++ b/y700_menu/Y700Menu.c
+@@ -0,0 +1,394 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// The touch boot menu of the Lenovo Legion Y700 Gen 4 in UniXNU.efi: files, memory, touch and time around scene.c.
++// Whatever is missing or wrong, UniXNU's own text menu runs instead.
++#include "../UniXNULib/Internal.h"
++#include "../UniXNULib/Checkpoint.h"
++#include "Y700Menu.h"
++#include "scene.h"
++#include "TouchSpiTlmm.h"
++
++STATIC UINT64 mTicksPerSecond;
++STATIC UINT64 NowUs(VOID) { return (UINT64)((counter() / mTicksPerSecond) * 1000000U + (counter() % mTicksPerSecond) * 1000000U / mTicksPerSecond); }
++static inline uint64_t touch_now_us(void) { return NowUs(); }
++static inline void touch_delay_us(unsigned us) { gBS->Stall(us); }
++static inline void touch_sleep_ms(unsigned ms) { gBS->Stall((UINTN)ms * 1000U); }
++#include "Nt36523.h"
++
++// The compiler for this target marks objects that use floating point with a reference to this.
++__attribute__((used)) int _fltused = 0;
++
++VOID MenuCheckpoint(CONST CHAR8 *Message);          // ErhaiBootBridge.c
++
++#define FRAME_US        16600U
++#define TOUCH_BUDGET_US 8000U
++#define FEED_US         1000000U
++
++// boards/erhai/board.toml: tlmm, spi_pins (MISO, MOSI, CLK, CS), irq, spi_max_hz; as patch_y700_touch.py leaves them.
++#ifdef Y700_MENU_TEST                               // uefi-test/: plain memory instead of the registers
++extern UINT8 *gY700TestPins;
++#define TLMM            ((UINTN)gY700TestPins)
++#else
++#define TLMM            0x0f100000UL
++#endif
++#define SPI_MAX_HZ      12000000U
++#define PIN_IRQ         4U
++#define PIN_COUNT       5U
++STATIC CONST UINT32 mGpio[PIN_COUNT]  = { 48, 49, 50, 51, 162 };
++STATIC CONST UINT32 mDrive[PIN_COUNT] = { 2, 1, 2, 1, 3 };
++// Enable, polarity, detection, raw status and wakeup enable; latched on a falling edge, no interrupt raised.
++#define INTR_CFG_OWNED    0x9fU
++#define INTR_CFG_FALLING  0x1aU
++
++#define TOUCH_IMAGE_CRC32 0x5a2e4ca3U
++
++STATIC struct { volatile uint32_t *Regs; UINT32 Control, Output, Intr; } mPins[PIN_COUNT];
++STATIC struct touch_spi mSpi;
++STATIC BOOLEAN          mClaimed;
++
++STATIC VOID ClaimPins(VOID)
++{
++    for (UINTN i = 0; i < PIN_COUNT; ++i) {
++        volatile uint32_t *Regs = (volatile uint32_t *)(TLMM + (UINTN)mGpio[i] * 0x1000U);
++        mPins[i].Regs    = Regs;
++        mPins[i].Control = Regs[0];
++        mPins[i].Output  = Regs[1] & 2U;
++        mPins[i].Intr    = Regs[2];
++        Regs[0]          = touch_tlmm_gpio(mPins[i].Control, mDrive[i], 0);
++        if (i < PIN_IRQ) {
++            mSpi.regs[i] = Regs;
++        }
++    }
++    // The idle levels first, then the outputs, chip select before the others.
++    touch_spi_barrier(&mSpi);
++    touch_spi_set(&mSpi, TOUCH_SPI_CS, 1);
++    touch_spi_set(&mSpi, TOUCH_SPI_CLK, 0);
++    touch_spi_set(&mSpi, TOUCH_SPI_MOSI, 0);
++    touch_spi_barrier(&mSpi);
++    for (UINTN i = TOUCH_SPI_CS; i > TOUCH_SPI_MISO; --i) {
++        mPins[i].Regs[0] = touch_tlmm_gpio(mPins[i].Control, mDrive[i], 1);
++    }
++    mPins[PIN_IRQ].Regs[2] = (mPins[PIN_IRQ].Intr & ~INTR_CFG_OWNED) | INTR_CFG_FALLING;
++    mPins[PIN_IRQ].Regs[3] = 0;
++    touch_spi_barrier(&mSpi);
++    mClaimed = TRUE;
++}
++
++STATIC VOID ReleasePins(VOID)
++{
++    if (!mClaimed) {
++        return;
++    }
++    mPins[PIN_IRQ].Regs[2] = mPins[PIN_IRQ].Intr;
++    mPins[PIN_IRQ].Regs[3] = 0;
++    for (UINTN i = 0; i < PIN_COUNT; ++i) {
++        mPins[i].Regs[1] = mPins[i].Output;
++        mPins[i].Regs[0] = mPins[i].Control;
++    }
++    touch_spi_barrier(&mSpi);
++    mClaimed = FALSE;
++}
++
++typedef struct { VOID *Data; UINTN Size, Pages; } PAGES;
++
++STATIC VOID Release(PAGES *P)
++{
++    if (P->Data != NULL) {
++        gBS->FreePages((EFI_PHYSICAL_ADDRESS)(UINTN)P->Data, P->Pages);
++    }
++    ZeroMem(P, sizeof(*P));
++}
++
++STATIC BOOLEAN Allocate(PAGES *P, UINTN Size)
++{
++    EFI_PHYSICAL_ADDRESS At = 0;
++    P->Pages = EFI_SIZE_TO_PAGES(Size);
++    P->Size  = Size;
++    P->Data  = EFI_ERROR(gBS->AllocatePages(AllocateAnyPages, EfiBootServicesData, P->Pages, &At)) ? NULL : (VOID *)(UINTN)At;
++    return P->Data != NULL;
++}
++
++STATIC BOOLEAN ReadPages(EFI_HANDLE Volume, CONST CHAR16 *Path, UINTN Most, PAGES *Out)
++{
++    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;
++    EFI_FILE_PROTOCOL               *Root = NULL, *File = NULL;
++    UINT64                          Size = 0;
++    BOOLEAN                         Ok = FALSE;
++
++    ZeroMem(Out, sizeof(*Out));
++    if (EFI_ERROR(gBS->HandleProtocol(Volume, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs)) || EFI_ERROR(Fs->OpenVolume(Fs, &Root))) {
++        return FALSE;
++    }
++    if (!EFI_ERROR(Root->Open(Root, &File, (CHAR16 *)Path, EFI_FILE_MODE_READ, 0))) {
++        if (!EFI_ERROR(File->SetPosition(File, MAX_UINT64)) && !EFI_ERROR(File->GetPosition(File, &Size)) &&
++            !EFI_ERROR(File->SetPosition(File, 0)) && Size > 0 && Size <= Most && Allocate(Out, (UINTN)Size)) {
++            UINTN Done = 0;
++            Ok = TRUE;
++            while (Ok && Done < Size) {
++                UINTN Part = MIN((UINTN)Size - Done, (UINTN)SIZE_8MB), Got = Part;
++                Ok = !EFI_ERROR(File->Read(File, &Got, (UINT8 *)Out->Data + Done)) && Got == Part;
++                Done += Part;
++                ErhaiMenuWatchdogKick();
++            }
++        }
++        File->Close(File);
++    }
++    Root->Close(Root);
++    if (!Ok) {
++        Release(Out);
++    }
++    return Ok;
++}
++
++STATIC CONST CHAR16 *CONST mPakPaths[2] = { L"\\EFI\\UniXNU\\menu-land.pak", L"\\EFI\\UniXNU\\menu-port.pak" };
++
++// 0, or why the file cannot be used.
++STATIC UINTN LoadPak(EFI_HANDLE Volume, UINTN Layout, PAGES *Pak)
++{
++    if (!ReadPages(Volume, mPakPaths[Layout], PAK_MAX_BYTES, Pak)) {
++        return 100;
++    }
++    int Bad = pak_check(Pak->Data, Pak->Size);
++    if (Bad == 0 && ((struct pak_header *)Pak->Data)->landscape != (Layout == 0)) {
++        Bad = 101;
++    }
++    if (Bad != 0) {
++        Release(Pak);
++    }
++    return (UINTN)Bad;
++}
++
++STATIC struct menu mMenu;
++STATIC struct tail mTail;
++STATIC struct nvt  mTouch;
++STATIC UINT32      *mPanel;
++STATIC EFI_EVENT   mTailEvent;
++
++STATIC VOID EFIAPI TailNotify(EFI_EVENT Event, VOID *Context)
++{
++    (VOID)Event;
++    (VOID)Context;
++    menu_tail_draw(&mTail, mPanel, 0.03f);
++}
++
++STATIC VOID StopTail(VOID)
++{
++    if (mTailEvent != NULL) {
++        gBS->SetTimer(mTailEvent, TimerCancel, 0);
++        gBS->CloseEvent(mTailEvent);
++        mTailEvent = NULL;
++    }
++}
++
++STATIC VOID Note(CONST CHAR8 *Format, ...)
++{
++    CHAR8   Line[160];
++    VA_LIST Args;
++    VA_START(Args, Format);
++    AsciiVSPrint(Line, sizeof(Line), Format, Args);
++    VA_END(Args);
++    MenuCheckpoint(Line);
++}
++
++// Takes what the touch controller has, starting it first. Returns when the budget is used or there is nothing more to do now.
++STATIC VOID PollTouch(PAGES *Image, UINT64 Budget, UINTN *Restarts)
++{
++    if (mMenu.touch == TOUCH_STARTING) {
++        CONST UINT64 End = NowUs() + Budget;
++        enum nvt_state State;
++        do {
++            State = nvt_step(&mTouch);
++        } while (State < NVT_READY && NowUs() < End && NowUs() >= mTouch.due);
++        if (State == NVT_READY) {
++            mPins[PIN_IRQ].Regs[3] = 0;
++            mMenu.touch = TOUCH_READY;
++        } else if (State == NVT_FAILED) {
++            mMenu.touch = TOUCH_ABSENT;
++            ReleasePins();
++        }
++        return;
++    }
++    if (mMenu.touch != TOUCH_READY || (mPins[PIN_IRQ].Regs[3] & 1U) == 0) {
++        return;
++    }
++    mPins[PIN_IRQ].Regs[3] = 0;
++    touch_spi_barrier(&mSpi);
++    int Down = 0, X = 0, Y = 0;
++    int Got = nvt_report(&mTouch, PANEL_W, PANEL_H, &Down, &X, &Y);
++    if (Got > 0) {
++        STATIC int LastX, LastY;
++        if (Down) {
++            LastX = X;
++            LastY = Y;
++        }
++        menu_pointer(&mMenu, Down, LastX, LastY);
++    } else if (Got < 0) {
++        menu_pointer(&mMenu, 0, -1, -1);
++        if ((*Restarts)++ < 2 && nvt_begin(&mTouch, &mSpi, Image->Data, (uint32_t)Image->Size)) {
++            mMenu.touch = TOUCH_STARTING;
++        } else {
++            mMenu.touch = TOUCH_ABSENT;
++            ReleasePins();
++        }
++    }
++}
++
++STATIC VOID PollKeys(VOID)
++{
++    EFI_INPUT_KEY Key;
++    while (gST->ConIn != NULL && !EFI_ERROR(gST->ConIn->ReadKeyStroke(gST->ConIn, &Key))) {
++        if (Key.ScanCode == SCAN_UP) {
++            menu_key(&mMenu, -1);
++        } else if (Key.ScanCode == SCAN_DOWN) {
++            menu_key(&mMenu, 1);
++        } else if (Key.UnicodeChar == CHAR_CARRIAGE_RETURN || Key.UnicodeChar == CHAR_LINEFEED || Key.ScanCode == SCAN_SUSPEND) {
++            menu_key(&mMenu, 0);
++        }
++    }
++}
++
++STATIC CONST CHAR8 *CONST mIds[] = { "macos", "android", "reset", "shutdown", "fastboot" };
++
++STATIC BOOLEAN Skipped(CONST CHAR8 *Why)
++{
++    Note("Menu touch-ui not used: %a\n", Why);
++    return FALSE;
++}
++
++BOOLEAN Y700TouchMenuRun(UNIXNU_UI *Ui, UNIXNU_CONFIG *Config, UNIXNU_MENU_MODE Mode, UINTN *Index)
++{
++    UINTN Entry[ARRAY_SIZE(mIds)], Target = 0, Auto, Layout = 0, Restarts = 0;
++    PAGES Pak = { 0 }, Scratch = { 0 }, Image = { 0 };
++
++    StopTail();
++    mTicksPerSecond = frequency();
++    if (Mode != UniXNUMenuDefault || Config->Timeout <= 0 || Config->Error[0] != '\0' || Config->Notice[0] != '\0' ||
++        Ui->Notice[0] != L'\0' || Ui->Mode != UniXNUUiGraphics || Ui->Gop == NULL || mTicksPerSecond == 0) {
++        return Skipped("this start or its message");
++    }
++    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *Screen = Ui->Gop->Mode;
++    if (Screen->Info->HorizontalResolution != PANEL_W || Screen->Info->VerticalResolution != PANEL_H ||
++        Screen->Info->PixelsPerScanLine != PANEL_W || Screen->Info->PixelFormat != PixelBlueGreenRedReserved8BitPerColor ||
++        Screen->FrameBufferSize < PANEL_PIXELS * 4 || Screen->FrameBufferBase == 0) {
++        return Skipped("the screen");
++    }
++    mPanel = (UINT32 *)(UINTN)Screen->FrameBufferBase;
++
++    // Every entry must have its place, and the power actions must be there; another one is only on the text menu.
++    SetMem(Entry, sizeof(Entry), 0xff);
++    for (UINTN i = 0; i < Config->EntryCount; ++i) {
++        UINTN Known = 0;
++        while (Known < ARRAY_SIZE(mIds) && (Config->Entries[i].Id == NULL || AsciiStrCmp(Config->Entries[i].Id, mIds[Known]) != 0)) {
++            ++Known;
++        }
++        if (Known == ARRAY_SIZE(mIds) || Entry[Known] != MAX_UINTN || Config->Entries[i].Confirm != NULL) {
++            return Skipped("an unknown entry");
++        }
++        Entry[Known] = i;
++    }
++    if (Entry[MENU_RESET] == MAX_UINTN || Entry[MENU_SHUTDOWN] == MAX_UINTN || Entry[MENU_FASTBOOT] == MAX_UINTN ||
++        !ErhaiSelectAutoTarget(Config, &Auto)) {
++        return Skipped("a power entry or no system");
++    }
++    if (Auto == Entry[MENU_ANDROID]) {
++        Target = MENU_ANDROID;
++    } else if (Auto != Entry[MENU_MACOS]) {
++        return Skipped("the system to start");
++    }
++    CONST int Present = (Entry[MENU_MACOS] != MAX_UINTN ? 1 : 0) | (Entry[MENU_ANDROID] != MAX_UINTN ? 2 : 0);
++
++    EFI_HANDLE Volume = Config->Volume != NULL ? Config->Volume : ErhaiFindPartitionByName("macos_esp");
++    if (Volume == NULL) {
++        return Skipped("the volume");
++    }
++    UINT64 Start = NowUs();
++    UINTN  Bad   = LoadPak(Volume, Layout, &Pak);
++    if (Bad != 0 || !Allocate(&Scratch, (UINTN)MENU_SCRATCH_BYTES)) {
++        Note("Menu touch-ui not used: file %u\n", (UINT32)Bad);
++        Release(&Pak);
++        return FALSE;
++    }
++    UINT64 Loaded = NowUs();
++    menu_init(&mMenu, Pak.Data, Scratch.Data, Present, (int)Target, (float)Config->Timeout, (float)MAX(Config->FallbackTimeout, 5));
++    UINT64 Prepared = NowUs();
++
++    UINT32 Crc = 0;
++    mMenu.touch = TOUCH_ABSENT;
++    if (ReadPages(Volume, L"\\EFI\\UniXNU\\touch.bin", NVT_IMAGE_BYTES, &Image) &&
++        !EFI_ERROR(gBS->CalculateCrc32(Image.Data, Image.Size, &Crc)) && Crc == TOUCH_IMAGE_CRC32) {
++        mSpi.half_cycle_ticks = touch_spi_half_cycle_ticks(mTicksPerSecond, SPI_MAX_HZ);
++        if (nvt_begin(&mTouch, &mSpi, Image.Data, (uint32_t)Image.Size)) {
++            ClaimPins();
++            mMenu.touch = TOUCH_STARTING;
++        }
++    }
++    Note("Menu touch-ui: file %u ms, pictures %u ms, touch image %a\n", (UINT32)((Loaded - Start) / 1000),
++         (UINT32)((Prepared - Loaded) / 1000), mMenu.touch == TOUCH_ABSENT ? "missing" : "ok");
++
++    UINT64            Last = NowUs(), Fed = 0, Drawing = 0, Worst = 0, TouchAt = Last, First = Last;
++    UINTN             Frames = 0;
++    BOOLEAN           TouchSaid = mMenu.touch == TOUCH_ABSENT;
++    enum menu_action  Chosen;
++    for ( ; ;) {
++        UINT64 Now = NowUs();
++        if (Now - Fed >= FEED_US) {
++            ErhaiMenuWatchdogKick();
++            Fed = Now;
++        }
++        PollKeys();
++        PollTouch(&Image, TOUCH_BUDGET_US, &Restarts);
++        if (!TouchSaid && mMenu.touch != TOUCH_STARTING) {
++            TouchSaid = TRUE;
++            Note("Menu touch %a %a after %u ms (%02x %02x %02x %02x %02x %02x)\n", mMenu.touch == TOUCH_READY ? "ready" : "failed:",
++                 mTouch.failed != NULL ? mTouch.failed : "", (UINT32)((NowUs() - TouchAt) / 1000), mTouch.answer[0], mTouch.answer[1],
++                 mTouch.answer[2], mTouch.answer[3], mTouch.answer[4], mTouch.answer[5]);
++        }
++
++        Now = NowUs();
++        menu_step(&mMenu, (float)(UINT32)(Now - Last) / 1000000.0f);
++        Last = Now;
++        menu_draw(&mMenu, mPanel);
++        touch_spi_barrier(&mSpi);
++        UINT64 Took = NowUs() - Now;
++        Drawing += Took;
++        Worst = MAX(Worst, Took);
++        ++Frames;
++
++        Chosen = menu_done(&mMenu);
++        if (Chosen == MENU_ROTATE) {
++            // One layout's file at a time; if the other cannot be read, this one again.
++            Release(&Pak);
++            Layout ^= 1;
++            if (LoadPak(Volume, Layout, &Pak) != 0) {
++                Layout ^= 1;
++                if (LoadPak(Volume, Layout, &Pak) != 0) {
++                    ReleasePins();
++                    Release(&Scratch);
++                    Release(&Image);
++                    return FALSE;
++                }
++            }
++            menu_relayout(&mMenu, Pak.Data);
++            Last = NowUs();
++        } else if (Chosen != MENU_NONE) {
++            break;
++        }
++        while (NowUs() - Now < FRAME_US) {
++            PollTouch(&Image, 0, &Restarts);
++            gBS->Stall(200);
++        }
++    }
++    Note("Menu touch-ui: %a, %u frames in %u ms, drawing %u us each, worst %u, touch restarts %u\n", mIds[Chosen], (UINT32)Frames,
++         (UINT32)((NowUs() - First) / 1000), (UINT32)(Drawing / Frames), (UINT32)Worst, (UINT32)Restarts);
++
++    ReleasePins();
++    if (Chosen == MENU_MACOS && menu_tail_init(&mTail, &mMenu) &&
++        !EFI_ERROR(gBS->CreateEvent(EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, TailNotify, NULL, &mTailEvent))) {
++        gBS->SetTimer(mTailEvent, TimerPeriodic, EFI_TIMER_PERIOD_MILLISECONDS(30));
++    }
++    Release(&Pak);
++    Release(&Scratch);
++    Release(&Image);
++    ErhaiMenuWatchdogKick();
++    *Index = Entry[Chosen];
++    return TRUE;
++}
+diff --git a/y700_menu/Y700Menu.h b/y700_menu/Y700Menu.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7e88103ab318ad9fc251cd238417334975176f5
+--- /dev/null
++++ b/y700_menu/Y700Menu.h
+@@ -0,0 +1,7 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++#ifndef Y700_MENU_H
++#define Y700_MENU_H
++/* Runs the touch menu. FALSE: it did not, and the text menu is to be shown: its files are missing, the screen is another one, or
++ * this is not the ordinary start (a failed boot, no system to count down to). */
++BOOLEAN Y700TouchMenuRun(IN UNIXNU_UI *Ui, IN UNIXNU_CONFIG *Config, IN UNIXNU_MENU_MODE Mode, OUT UINTN *Index);
++#endif
+diff --git a/y700_menu/Y700MenuLib.inf b/y700_menu/Y700MenuLib.inf
+new file mode 100644
+index 0000000000000000000000000000000000000000..98c6ec096079c0659e730de3d452318da4154e13
+--- /dev/null
++++ b/y700_menu/Y700MenuLib.inf
+@@ -0,0 +1,37 @@
++## @file
++#  The Y700's touch boot menu, linked into UniXNU.efi with UniXNULib (stage.py puts it there).
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++[Defines]
++  INF_VERSION    = 0x00010019
++  BASE_NAME      = Y700MenuLib
++  FILE_GUID      = 0B0D8D3E-6C1F-4C5E-9E0B-7A5D21C67E36
++  MODULE_TYPE    = UEFI_DRIVER
++  VERSION_STRING = 1.0
++  LIBRARY_CLASS  = Y700MenuLib|UEFI_APPLICATION UEFI_DRIVER DXE_DRIVER
++
++[Sources]
++  Nt36523.h
++  TouchSpiTiming.h
++  TouchSpiTlmm.h
++  Y700Menu.c
++  Y700Menu.h
++  scene.c
++  scene.h
++
++[Packages]
++  MdePkg/MdePkg.dec
++  UniXNUPkg/UniXNUPkg.dec
++
++[LibraryClasses]
++  BaseLib
++  BaseMemoryLib
++  PrintLib
++  UefiBootServicesTableLib
++
++[Protocols]
++  gEfiSimpleFileSystemProtocolGuid
++
++[BuildOptions]
++  # The pictures are drawn by the processor alone: this library is for speed, not size.
++  *_CLANGPDB_*_CC_FLAGS = -O2
+diff --git a/y700_menu/assets.html b/y700_menu/assets.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..3194196dfa2ae09b2133eb952eb258e370313b59
+--- /dev/null
++++ b/y700_menu/assets.html
+@@ -0,0 +1,102 @@
++<!DOCTYPE html>
++<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
++<!-- Draws the touch boot menu's pictures at the panel's own resolution and hands them to assets.py. The scene, cards and icons
++     are those of ../../menu-preview/index.html, which the user chose the look from ("环形行星", landscape). -->
++<meta charset="utf-8">
++<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap">
++<script type="module">
++const F='"Noto Sans SC"',TAU=Math.PI*2,Q=2,K=1.045;
++const mix=(a,b,t)=>a+(b-a)*t;
++const rnd=s=>()=>{s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
++const mk=(w,h)=>{const c=document.createElement('canvas');c.width=Math.max(1,w|0);c.height=Math.max(1,h|0);return c};
++const hash=n=>{const s=Math.sin(n*127.1)*43758.5453;return s-Math.floor(s)};
++const n1=v=>{const i=Math.floor(v),f=v-i;return mix(hash(i),hash(i+1),f*f*(3-2*f))};
++const fbm=(v,o=5)=>{let a=.5,s=0;while(o--){s+=a*n1(v);v=v*2.03+17.7;a*=.5}return s};
++const lin=(g,x0,y0,x1,y1,st)=>{const q=g.createLinearGradient(x0,y0,x1,y1);st.forEach(([p,c])=>q.addColorStop(p,c));return q};
++const rad=(g,X,Y,r0,r1,st)=>{const q=g.createRadialGradient(X,Y,r0,X,Y,r1);st.forEach(([p,c])=>q.addColorStop(p,c));return q};
++const stars=(g,W,H,n,seed)=>{const r=rnd(seed);for(let i=0;i<n;i++){const m=r();g.globalAlpha=.25+.75*m*m;g.fillStyle=r()<.2?'#ffe2c4':'#e4f1ff';g.beginPath();g.arc(r()*W,r()*H,.5+1.3*m*m*m,0,TAU);g.fill()}g.globalAlpha=1};
++const rr=(g,X,Y,w,h,r)=>{g.beginPath();g.roundRect(X,Y,w,h,r)};
++const TINT=['#ffb27a','#7fd8e6'];
++
++function back(g,W,H){g.fillStyle='#05070c';g.fillRect(0,0,W,H);const r=rnd(8);g.globalCompositeOperation='lighter';
++ for(let i=0;i<46;i++){const u=r(),X=u*W,Y=H*(.75-.55*u)+(r()-.5)*H*.42,R=H*(.12+.25*r());g.fillStyle=rad(g,X,Y,0,R,[[0,(r()<.5?'#0f5a66':'#7a3420')+'30'],[1,'#00000000']]);g.fillRect(X-R,Y-R,2*R,2*R)}
++ g.globalCompositeOperation='source-over';stars(g,W,H,620,21);
++ const X=W*.8,Y=H*.86,R=Math.min(W,H)*.6,ring=(a,b)=>{g.save();g.translate(X,Y);g.rotate(-.34);g.scale(1,.2);for(let i=0;i<64;i++){const q=1.22+i/64*.85,d=n1(i*.34)*(Math.abs(i-41)<3?.08:1);g.strokeStyle=`rgba(255,${206+i*.4|0},${166+i*.7|0},${.08+.62*d})`;g.lineWidth=R*.0145;g.beginPath();g.arc(0,0,R*q,a,b);g.stroke()}g.restore()};
++ ring(Math.PI,TAU);
++ g.save();g.beginPath();g.arc(X,Y,R,0,TAU);g.clip();g.translate(X,Y);g.rotate(-.34);
++ for(let y=-R;y<R;y+=.5){const v=fbm(y/R*5+40,5);g.fillStyle=`rgb(${mix(120,238,v)|0},${mix(62,160,v)|0},${mix(48,112,v)|0})`;g.fillRect(-R,y,2*R,1.5)}
++ g.rotate(.34);g.fillStyle=rad(g,-R*.55,-R*.6,R*.15,R*1.75,[[0,'#fff2dc50'],[.35,'#00000000'],[.75,'#05070cd0'],[1,'#05070c']]);g.fillRect(-R,-R,2*R,2*R);g.restore();
++ g.strokeStyle='#ffd9b066';g.lineWidth=2;g.beginPath();g.arc(X,Y,R,Math.PI*.95,Math.PI*1.62);g.stroke();ring(0,Math.PI)}
++
++const names=await(await fetch('/names')).json(),version=new URLSearchParams(location.search).get('version'),por=location.search.includes('portrait');
++await Promise.all([400,500,700].map(w=>document.fonts.load(`${w} 40px ${F}`,'选择系统正在准备触控碰一下屏幕可暂停倒计时点启动按住后移开取消音量键选电源确认秒自默重关机旋转续到进入，0123456789 macOSAndroidFastboot')));
++if([...document.fonts].filter(f=>f.status==='loaded').length<3)throw Error('font not loaded');
++const W=por?952:1520,H=por?1520:952;
++const send=async(name,x,y,c)=>{const g=c.getContext('2d'),d=g.getImageData(0,0,c.width,c.height).data;
++ await fetch(`/sprite?id=${names[name]}&x=${x}&y=${y}&w=${c.width}&h=${c.height}`,{method:'POST',body:d})};
++/* A sprite is a part of the scene: everything is drawn in the scene's own coordinates. */
++const sprite=async(name,x,y,w,h,draw)=>{x=Math.floor(x);y=Math.floor(y);w=Math.ceil(w);h=Math.ceil(h);const c=mk(w*Q,h*Q),g=c.getContext('2d');g.scale(Q,Q);g.translate(-x,-y);draw(g);await send(name,x*Q,y*Q,c)};
++const box=(name,X,Y,w,h,draw)=>sprite(name,X-w/2,Y-h/2,w,h,draw);
++const shadow=(g,c,b,oy=0)=>{g.shadowColor=c;g.shadowBlur=b*Q;g.shadowOffsetY=oy*Q};
++const text=(g,t,X,Y,z,w=400,c='#fff',al='center')=>{g.font=`${w} ${z}px ${F}`;g.textAlign=al;g.textBaseline='middle';g.fillStyle=c;g.fillText(t,X,Y)};
++const wide=(t,z,w)=>{const g=mk(1,1).getContext('2d');g.font=`${w} ${z}px ${F}`;return g.measureText(t).width};
++
++const B=mk(W*Q,H*Q);{const g=B.getContext('2d');g.scale(Q,Q);back(g,W,H)}
++await send('SP_BACK',0,0,B);
++const G=mk(W/2,H/2);{const a=mk(W/14,H/14),g=a.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(B,0,0,a.width,a.height);
++ const e=G.getContext('2d');e.imageSmoothingQuality='high';let n=0;for(const i of[-3,-1.5,0,1.5,3])for(const j of[-3,-1.5,0,1.5,3]){e.globalAlpha=1/++n;e.drawImage(a,i*5.2-16,j*5.2-16,G.width+32,G.height+32)}}
++await send('SP_GLASS',0,0,G);
++const glass=g=>{g.imageSmoothingQuality='high';g.drawImage(G,0,0,W,H)};
++
++const card=por?[0,1].map(i=>({x:W/2-300,y:290+i*400,w:600,h:360})):[0,1].map(i=>({x:W/2-430+i*450,y:206,w:410,h:440}));
++const uy=por?1330:812,st=por?190:170,R=38,but=[0,1,2,3].map(i=>({x:W/2+(i-1.5)*st,y:uy}));
++
++function icon(g,i,X,Y,z){g.save();g.translate(X,Y);g.scale(z/100,z/100);g.lineWidth=7;g.lineCap=g.lineJoin='round';g.strokeStyle='#fff';g.fillStyle='#fff';shadow(g,TINT[i],24);
++ if(i===0){const r=15,o=17;const p=new Path2D;p.rect(-o,-o,2*o,2*o);for(const[u,v]of[[-1,-1],[1,-1],[1,1],[-1,1]]){p.moveTo(u*o,v*o);p.lineTo(u*o,v*(o+r));p.arc(u*(o+r),v*(o+r),r,u>0?Math.PI:0,v>0?-TAU/4:TAU/4,u*v>0);p.lineTo(u*o,v*o)}g.stroke(p)}
++ else{rr(g,-29,-46,58,92,12);g.stroke();g.shadowColor='#0000';rr(g,-11,30,22,5,2.5);g.fill()}g.restore()}
++function uicon(x,i,X,Y){x.save();x.translate(X,Y);x.lineWidth=3;x.lineCap=x.lineJoin='round';x.strokeStyle='#fff';x.fillStyle='#fff';x.beginPath();
++ if(i===0){x.arc(0,0,12,-.9,4.3);x.stroke();x.beginPath();x.moveTo(9,-17);x.lineTo(8.5,-8);x.lineTo(-.5,-9.5);x.stroke()}
++ if(i===1){x.arc(0,1,12.5,-.95,4.1);x.moveTo(0,-15);x.lineTo(0,-2);x.stroke()}
++ if(i===2){x.moveTo(3,-16);x.lineTo(-9,3);x.lineTo(-1,3);x.lineTo(-3,16);x.lineTo(9,-4);x.lineTo(1,-4);x.closePath();x.fill()}
++ if(i===3){x.roundRect(-7,-10,14,20,3);x.stroke();for(const q of[0,Math.PI]){x.save();x.rotate(q);x.beginPath();x.arc(0,0,18,-1.1,.2);x.stroke();x.beginPath();x.moveTo(13,0);x.lineTo(17.5,5);x.lineTo(21,-1);x.stroke();x.restore()}}x.restore()}
++
++const ty=por?.7:.71,sy=por?.85:.84,iz=(por?130:150)*K,ifr=por?.35:.36;
++for(const i of[0,1])for(const sel of[0,1]){const c=card[i],k=sel?K:1,w=c.w*k,h=c.h*k,X=c.x+c.w/2-w/2,Y=c.y+c.h/2-h/2,r=38;
++ await sprite(`SP_CARD${i}${sel?'_SEL':''}`,X-52,Y-34,w+104,h+112,g=>{
++  g.save();shadow(g,'#000a',50,22);rr(g,X,Y,w,h,r);g.fillStyle='#0008';g.fill();g.restore();
++  g.save();rr(g,X,Y,w,h,r);g.clip();glass(g);g.fillStyle=lin(g,X,Y,X+w*.4,Y+h,[[0,`rgba(255,255,255,${.16+.1*sel})`],[.45,'rgba(10,18,24,.34)'],[1,'rgba(6,12,17,.62)']]);g.fillRect(X,Y,w,h);g.restore();
++  rr(g,X+1,Y+1,w-2,h-2,r-1);g.lineWidth=2;g.strokeStyle=lin(g,X,Y,X,Y+h,[[0,`rgba(255,255,255,${.5+.4*sel})`],[1,'rgba(255,255,255,.12)']]);g.stroke();
++  text(g,['macOS','Android'][i],X+w/2,Y+h*ty,46*k,700)})}
++const sel=card.map(c=>{const w=c.w*K,h=c.h*K;return{X:c.x+c.w/2-w/2,Y:c.y+c.h/2-h/2,w,h,cx:c.x+c.w/2}});
++for(const i of[0,1]){const{X,Y,w,h}=sel[i];
++ await sprite(`SP_EDGE${i}`,X-26,Y-26,w+53,h+53,g=>{shadow(g,TINT[i],18);rr(g,X,Y,w,h,38);g.lineWidth=5;g.strokeStyle=TINT[i];g.stroke()});
++ const iy=Y+h*ifr;await box(`SP_ICON${i}`,sel[i].cx,iy,iz+70,iz+70,g=>icon(g,i,sel[i].cx,iy,iz))}
++{const{Y,h,cx}=sel[1],u=iz/100,X=cx-17*u,y=Y+h*ifr-28*u;await sprite('SP_DOT',X-2,y-2,8*u+4,8*u+4,g=>{rr(g,X,y,8*u,8*u,2.5*u);g.fillStyle='#fff';g.fill()})}
++const sub=(name,i,t)=>{const{Y,h,cx}=sel[i],z=25*K;return box(name,cx,Y+h*sy,wide(t,z,400)+12,z*1.8,g=>text(g,t,cx,Y+h*sy,z,400,'#ffffffd0'))};
++await sub('SP_SUB_VERSION',0,version);await sub('SP_SUB_DEFAULT',1,'默认系统');await sub('SP_SUB_TAP',1,'点一下启动');
++/* The countdown is put together from digits: each starts at the second card's middle and is as wide as its advance. */
++{const{Y,h,cx}=sel[1],z=25*K,part=async(name,t)=>{const w=Math.round(wide(t,z,400)*Q)/Q;const c=mk(w*Q,Math.ceil(z*1.8)*Q),g=c.getContext('2d'),y0=Math.floor(Y+h*sy-z*.9);g.scale(Q,Q);g.translate(-cx,-y0);text(g,t,cx,Y+h*sy,z,400,'#ffffffd0','left');await send(name,Math.round(cx*Q),y0*Q,c)};
++ for(let d=0;d<10;d++)await part('SP_DIGIT'+d,''+d);await part('SP_SUB_COUNT',' 秒后自动启动')}
++await box('SP_TITLE',W/2,por?150:96,wide('选择系统',por?52:46,700)+50,100,g=>{shadow(g,'#0009',16);text(g,'选择系统',W/2,por?150:96,por?52:46,700)});
++for(const[n,t]of[['WAIT','正在准备触控'],['PAUSE','碰一下屏幕可暂停倒计时'],['TAP','点一下启动，按住后移开可取消'],['KEYS','音量键选择，电源键确认']]){const y=por?1180:722;
++ await box('SP_HINT_'+n,W/2,y,wide(t,24,400)+30,56,g=>{shadow(g,'#000c',10);text(g,t,W/2,y,24,400,'#ffffffe0')})}
++const label=(name,b,t)=>box(name,b.x,b.y+R+28,wide(t,21,500)+26,46,g=>{shadow(g,'#000c',8);text(g,t,b.x,b.y+R+28,21,500,'#fffffff0')});
++for(const i of[0,1,2,3]){const b=but[i];
++ await box('SP_BUTTON'+i,b.x,b.y,2*R+4,2*R+4,g=>{g.save();g.beginPath();g.arc(b.x,b.y,R,0,TAU);g.clip();glass(g);g.fillStyle='rgba(8,15,20,.45)';g.fillRect(b.x-R,b.y-R,2*R,2*R);g.restore();
++  g.beginPath();g.arc(b.x,b.y,R,0,TAU);g.lineWidth=1.5;g.strokeStyle='#ffffff55';g.stroke();uicon(g,i,b.x,b.y)});
++ await label('SP_LABEL'+i,b,['重启','关机','Fastboot','旋转'][i])}
++await label('SP_HOLD',but[0],'继续按住');
++for(const i of[0,1])await box('SP_GO'+i,W/2,H/2+178,440,60,g=>text(g,['正在启动 macOS','正在重启到 Android'][i],W/2,H/2+178,25,400,'#ffffffd8'));
++for(const i of[0,1,2])await box('SP_BYE'+i,W/2,H/2,500,80,g=>text(g,['正在重启','正在关机','正在进入 Fastboot'][i],W/2,H/2,32,500));
++await sprite('SP_BAR',W/2-150,H/2+130,300,7,g=>{rr(g,W/2-150,H/2+130,300,7,3.5);g.fillStyle='#ffffff33';g.fill()});
++await box('SP_STAR',W/2,10,8,8,g=>{g.fillStyle=rad(g,W/2,10,0,3.6,[[0,'#fff'],[.42,'#fff'],[.6,'#ffffff66'],[1,'#ffffff00']]);g.fillRect(W/2-4,6,8,8)});
++{const q=Math.min(W,H)*.03,X=W/2,Y=40;await box('SP_MOON',X,Y,2*q+4,2*q+4,g=>{g.fillStyle=rad(g,X-q*.4,Y-q*.4,0,q*1.5,[[0,'#eef6f7'],[.5,'#8fa7ab'],[1,'#12181c']]);g.beginPath();g.arc(X,Y,q,0,TAU);g.fill()})}
++{const a=Math.floor(W*.1),b=Math.floor(H*.083),X=a+3,Y=b+3;await sprite('SP_METEOR',0,0,a+6,b+6,g=>{g.strokeStyle=lin(g,X,Y,X-a,Y-b,[[0,'#ffffff'],[1,'#ffffff00']]);g.lineWidth=2.4;g.lineCap='round';g.beginPath();g.moveTo(X,Y);g.lineTo(X-a,Y-b);g.stroke()})}
++/* Twinkling stars, but none on the planet, its rings or under a card, where the preview had some. */
++const r=rnd(77),list=[],PX=W*.8,PY=H*.86,PR=Math.min(W,H)*.6;
++while(list.length<44){const X=r()*W,Y=r()*H*.6,p=r()*TAU,s=.8+r()*1.6,dx=X-PX,dy=Y-PY,u=dx*Math.cos(.34)-dy*Math.sin(.34),v=(dx*Math.sin(.34)+dy*Math.cos(.34))/.2;
++ if(Math.hypot(dx,dy)<PR*1.03||Math.hypot(u,v)<PR*2.12||card.some(c=>X>c.x-14&&X<c.x+c.w+14&&Y>c.y-14&&Y<c.y+c.h+14))continue;list.push([X*Q,Y*Q,p,s])}
++const hex=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16));
++await fetch('/done',{method:'POST',body:JSON.stringify({landscape:por?0:1,width:W*Q,height:H*Q,stars:list,card:card.map(c=>[c.x*Q,c.y*Q,c.w*Q,c.h*Q]),button:but.map(b=>[b.x*Q,b.y*Q]),button_r:R*Q,tint:TINT.map(hex),dot:[13*iz/100*Q,15*iz/100*Q]})});
++</script>
++<script>addEventListener('error',e=>fetch('/fail',{method:'POST',body:e.message}));addEventListener('unhandledrejection',e=>fetch('/fail',{method:'POST',body:String(e.reason&&e.reason.stack||e.reason)}))</script>
+diff --git a/y700_menu/assets.py b/y700_menu/assets.py
+new file mode 100755
+index 0000000000000000000000000000000000000000..a312f248c1f05510990824db6a49d5c78488f31c
+--- /dev/null
++++ b/y700_menu/assets.py
+@@ -0,0 +1,133 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""assets.py OUTPUT_FOLDER [--version 27.3.1]: menu-land.pak and menu-port.pak for the touch boot menu (scene.h says how they are laid out).
++
++Draws assets.html in headless Chrome on this Mac; the font (Noto Sans SC, OFL-1.1) comes from Google Fonts. Needs numpy."""
++import argparse, http.server, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, urllib.parse
++from pathlib import Path
++import numpy as np
++
++HERE = Path(__file__).resolve().parent
++CHROME = os.environ.get('CHROME', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
++
++
++def names():
++    body = re.search(r'enum menu_sprite \{(.*?)\};', (HERE / 'scene.h').read_text(), re.S).group(1)
++    out, n = {}, 0
++    for part in re.sub(r'/\*.*?\*/', '', body, flags=re.S).split(','):
++        if part.strip():
++            name, _, value = (q.strip() for q in part.partition('='))
++            if value:
++                base, _, more = value.partition('+')
++                n = out[base.strip()] + int(more or 0)
++            out[name] = n
++            n += 1
++    for first, last in (('SP_DIGIT', 10), ('SP_BUTTON', 4), ('SP_LABEL', 4), ('SP_BYE', 3)):
++        out.update({f'{first}{i}': out[first + '0'] + i for i in range(last)})
++    return out
++
++
++def draw(portrait, version, ids):
++    sprites, result, ended = {}, {}, threading.Event()
++
++    class Page(http.server.BaseHTTPRequestHandler):
++        def do_GET(self):
++            body = json.dumps(ids).encode() if self.path == '/names' else (HERE / 'assets.html').read_bytes()
++            self.send_response(200)
++            self.send_header('Content-Type', 'application/json' if self.path == '/names' else 'text/html; charset=utf-8')
++            self.end_headers()
++            self.wfile.write(body)
++
++        def do_POST(self):
++            body = self.rfile.read(int(self.headers['Content-Length']))
++            url = urllib.parse.urlparse(self.path)
++            if url.path == '/sprite':
++                q = {k: int(float(v[0])) for k, v in urllib.parse.parse_qs(url.query).items()}
++                sprites[q['id']] = (q['x'], q['y'], np.frombuffer(body, np.uint8).reshape(q['h'], q['w'], 4))
++            elif url.path == '/done':
++                result.update(json.loads(body))
++            else:
++                result['error'] = body.decode()
++            self.send_response(204)
++            self.end_headers()
++            if url.path != '/sprite':
++                ended.set()
++
++        def log_message(self, *a):
++            pass
++
++    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Page)
++    threading.Thread(target=server.serve_forever, daemon=True).start()
++    profile = tempfile.mkdtemp()
++    query = urllib.parse.urlencode({'version': version}) + ('&portrait' if portrait else '')
++    chrome = subprocess.Popen([CHROME, '--headless=new', f'--user-data-dir={profile}', '--force-color-profile=srgb', '--remote-debugging-port=0',
++                               f'http://127.0.0.1:{server.server_port}/?{query}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++    ok = ended.wait(90)
++    chrome.terminate()
++    chrome.wait()
++    server.shutdown()
++    shutil.rmtree(profile, ignore_errors=True)
++    if not ok or 'error' in result:
++        sys.exit(f'drawing failed: {result.get("error", "no answer in 90 s")}')
++    return sprites, result
++
++
++def pack(path, sprites, info, ids):
++    count = ids['SP_COUNT']
++    missing = [n for n, i in ids.items() if i < count and i not in sprites]
++    if missing:
++        sys.exit(f'not drawn: {missing}')
++    header = struct.Struct('<Q6I2Q8f8ff6f2f5f')
++    assert header.size == 168 and len(info['stars']) <= 48
++    stars = np.array(info['stars'], '<f4').tobytes()
++    table, blobs, at = b'', [], (header.size + count * 32 + len(stars) + 63) // 64 * 64
++    start = at
++    for i in range(count):
++        x, y, rgba = sprites[i]
++        h, w = rgba.shape[:2]
++        p = rgba.astype(np.uint32)
++        a = p[..., 3]
++        word = a << 24 | (p[..., 0] * a + 127) // 255 << 16 | (p[..., 1] * a + 127) // 255 << 8 | (p[..., 2] * a + 127) // 255
++        if info['landscape']:       # scene (x, y) is the panel's (width - 1 - y, x)
++            word = np.rot90(word, -1)
++        data = word.astype('<u4').tobytes()
++        table += struct.pack('<iiIIQQ', x, y, w, h, at, 0)
++        blobs.append(data + bytes(-len(data) % 64))
++        at += len(blobs[-1])
++    flat = lambda v: [q for r in v for q in r]
++    head = lambda s: header.pack(0x314e4d3030375955, 1, count, info['width'], info['height'], info['landscape'], len(info['stars']), at, s,
++                                 *flat(info['card']), *flat(info['button']), info['button_r'], *flat(info['tint']), *info['dot'], *[0.0] * 5)
++    rest = table + stars
++    body = lambda s: head(s) + rest + bytes(start - header.size - len(rest)) + b''.join(blobs)
++    plain, mask, total = body(0), (1 << 64) - 1, 0
++    # The same turning sum as pak_check(): a word k places from the end is turned k times. Carries between words rule out numpy.
++    lib = checksum()
++    total = lib(plain, len(plain) // 8)
++    path.write_bytes(body(total))
++    print(f'{path.name}: {at / 1e6:.1f} MB, {count} sprites, {len(info["stars"])} stars')
++
++
++def checksum():
++    import ctypes
++    folder = Path(tempfile.mkdtemp())
++    (folder / 's.c').write_text('#include <stdint.h>\nuint64_t s(const uint64_t*w,uint64_t n){uint64_t s=0;while(n--)s=(s<<1|s>>63)+*w++;return s;}')
++    subprocess.run(['cc', '-O2', '-shared', '-o', folder / 's.so', folder / 's.c'], check=True)
++    f = ctypes.CDLL(str(folder / 's.so')).s
++    f.restype, f.argtypes = ctypes.c_uint64, [ctypes.c_char_p, ctypes.c_uint64]
++    shutil.rmtree(folder)
++    return f
++
++
++def main():
++    a = argparse.ArgumentParser()
++    a.add_argument('output', type=Path)
++    a.add_argument('--version', default='27.3.1')
++    args = a.parse_args()
++    args.output.mkdir(parents=True, exist_ok=True)
++    ids = names()
++    for portrait, name in ((False, 'menu-land.pak'), (True, 'menu-port.pak')):
++        pack(args.output / name, *draw(portrait, args.version, ids), ids)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/y700_menu/build.sh b/y700_menu/build.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..556c25133c55915944fc388cdf8e6add91a2be43
+--- /dev/null
++++ b/y700_menu/build.sh
+@@ -0,0 +1,30 @@
++#!/bin/bash
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++# build.sh base|menu|test: in the build host, UniXNU.efi without and with the touch menu, or uefi-test's program, into /o. /m keeps the tree between runs.
++# The staging is build_y700_boot.sh's step 4; its folder is fixed here, because its name gets into the file.
++set -euo pipefail
++export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
++P=/root/project; R=$P/y700-macos; T=/m/$1/uefi; HERE=$(cd "$(dirname "$0")" && pwd)
++if [ ! -f "$T.staged" ]; then
++  rm -rf "$T"; mkdir -p "$(dirname "$T")"
++  python3 "$R/tools/fw-prepare-diagnostic.py" --uefi "$P/inputs/git/uefi" --unixnu "$P/inputs/git/UniXNU" --ext4 "$P/inputs/git/ext4" \
++    --secpart "$R/firmware/vendor/erhai/SecParti.cfg" --output "$T"
++  python3 "$R/tools/boot-stage-darwin.py" "$T" --board-config "$R/boards/erhai/board.toml" --esp-name macos_esp
++  python3 "$R/tools/uefi-ufs-stage.py" --tree "$T" --esp-name macos_esp --linux-rootfs-name linux_rootfs
++  touch "$T.staged"
++fi
++[ "$1" = base ] || python3 "$HERE/stage.py" "$T"
++cd "$T"
++APP=UniXNU
++if [ "$1" = test ]; then
++  APP=Y700MenuTest; D=package/UniXNUPkg/Application/$APP; DSC=Platforms/OnePlus/erhaiPkg/erhai.dsc
++  mkdir -p $D; cp "$HERE"/uefi-test/{Test.c,$APP.inf} $D/
++  grep -q $APP $DSC || sed -i "s|^\[Components\]|&\n  UniXNUPkg/Application/$APP/$APP.inf|" $DSC
++  sed -i 's/CC_FLAGS = -O2$/CC_FLAGS = -O2 -DY700_MENU_TEST/' package/UniXNUPkg/Library/Y700MenuLib/Y700MenuLib.inf
++fi
++# One module instead of the whole firmware: the script's own build line with -m.
++sed 's|^build -p erhaiPkg/erhai.dsc|& -m UniXNUPkg/Application/'$APP/$APP'.inf|' "$R/tools/fw-compile-diagnostic.sh" > /tmp/compile.sh
++grep -q -- '-m UniXNUPkg' /tmp/compile.sh
++JOBS=${JOBS:-5} bash /tmp/compile.sh > "/o/$1.log" 2>&1 || { grep -E ": (fatal )?error|^lld-link: error|error [0-9A-F]{4}:|undefined symbol" "/o/$1.log" | cut -c1-260 | head -30; exit 1; }
++cp Build/erhaiPkg/DEBUG_CLANGPDB/AARCH64/$APP.efi "/o/$APP-$1.efi"
++sha256sum "/o/$APP-$1.efi"; stat -c %s "/o/$APP-$1.efi"
+diff --git a/y700_menu/scene.c b/y700_menu/scene.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..1eeeb9a3b62aada8b1420ef24d64a94b6f18f3c3
+--- /dev/null
++++ b/y700_menu/scene.c
+@@ -0,0 +1,1016 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// The touch boot menu: a list of items per frame; what differs from the frame before is composed again and copied to the panel.
++#include "scene.h"
++#include <arm_neon.h>
++
++#define PI 3.14159265f
++#define SELECTED_K 1.045f
++
++enum kind { K_NONE, K_SPRITE, K_EDGE, K_SHEEN, K_ARC, K_OPEN, K_PULSE, K_BLACK };
++
++static inline float minf(float a, float b) { return a < b ? a : b; }
++static inline float maxf(float a, float b) { return a > b ? a : b; }
++static inline int mini(int a, int b) { return a < b ? a : b; }
++static inline int maxi(int a, int b) { return a > b ? a : b; }
++static inline float unit(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
++static inline float mix(float a, float b, float t) { return a + (b - a) * t; }
++static inline float ease_out(float t) { t = 1 - unit(t); return 1 - t * t * t; }
++static inline float ease(float t) { t = unit(t); return t * t * (3 - 2 * t); }
++static inline float absf(float v) { return v < 0 ? -v : v; }
++static inline float rootf(float v) { return vget_lane_f32(vsqrt_f32(vdup_n_f32(v)), 0); }
++static inline int floori(float v) { int i = (int)v; return (float)i > v ? i - 1 : i; }
++static inline int ceili(float v) { return -floori(-v); }
++
++static float sine(float v)
++{
++    v = v / (2 * PI) + 0.25f;
++    const float x = (0.25f - absf(v - (float)floori(v) - 0.5f)) * 2 * PI, q = x * x;    /* folded into a half turn */
++    return x * (1 - q / 6 * (1 - q / 20 * (1 - q / 42 * (1 - q / 72))));
++}
++
++/* 1 - exp(-v): how far a value that follows another gets. */
++static float follow(float v) { return 1 - 1 / (1 + v * (1 + v * (0.5f + v * (1.0f / 6)))); }
++
++/* The angle from twelve o'clock, clockwise, as a part of the turn. */
++static float turn(float dx, float dy)
++{
++    const float ax = absf(dx), ay = absf(dy), n = minf(ax, ay), d = maxf(maxf(ax, ay), 1e-6f), t = n / d, q = t * t;
++    float a = t * (0.99997726f + q * (-0.33262347f + q * (0.19354346f + q * (-0.11643287f + q * (0.05265332f - q * 0.01172120f)))));
++    if (ax < ay) a = PI / 2 - a;                    /* from the x axis */
++    a = dx >= 0 ? (dy <= 0 ? PI / 2 - a : PI / 2 + a) : (dy <= 0 ? 1.5f * PI + a : 1.5f * PI - a);
++    return a / (2 * PI);
++}
++
++/* ---- pixels ---- */
++
++static void copy_row(uint32_t *to, const uint32_t *from, int n)
++{
++    int i = 0;
++    for (; i + 16 <= n; i += 16) {
++        const uint32x4_t a = vld1q_u32(from + i), b = vld1q_u32(from + i + 4), c = vld1q_u32(from + i + 8), d = vld1q_u32(from + i + 12);
++        vst1q_u32(to + i, a);
++        vst1q_u32(to + i + 4, b);
++        vst1q_u32(to + i + 8, c);
++        vst1q_u32(to + i + 12, d);
++    }
++    for (; i < n; ++i) to[i] = from[i];
++}
++
++/* Rounded division by 255, the same in vectors and words: what a pixel becomes must not depend on where a row was cut. */
++static inline uint8x8_t div255(uint16x8_t v) { return vraddhn_u16(v, vrshrq_n_u16(v, 8)); }
++static inline uint32_t scale_pixel(uint32_t p, uint32_t a)
++{
++    uint32_t rb = (p & 0xff00ff) * a + 0x800080, ag = ((p >> 8) & 0xff00ff) * a + 0x800080;
++    rb = (rb + ((rb >> 8) & 0xff00ff)) >> 8 & 0xff00ff;
++    ag = (ag + ((ag >> 8) & 0xff00ff)) & 0xff00ff00;
++    return rb | ag;
++}
++
++/* a x p + b x q with p + q = 255 */
++static inline uint32_t scale_two(uint32_t a, uint32_t p, uint32_t b, uint32_t q)
++{
++    uint32_t rb = (a & 0xff00ff) * p + (b & 0xff00ff) * q + 0x800080;
++    uint32_t ag = ((a >> 8) & 0xff00ff) * p + ((b >> 8) & 0xff00ff) * q + 0x800080;
++    rb = (rb + ((rb >> 8) & 0xff00ff)) >> 8 & 0xff00ff;
++    ag = (ag + ((ag >> 8) & 0xff00ff)) & 0xff00ff00;
++    return rb | ag;
++}
++
++static inline uint32_t add_pixels(uint32_t a, uint32_t b)
++{
++    return vget_lane_u32(vreinterpret_u32_u8(vqadd_u8(vreinterpret_u8_u32(vdup_n_u32(a)), vreinterpret_u8_u32(vdup_n_u32(b)))), 0);
++}
++
++/* Premultiplied source over the destination, both scaled by alpha 0..255. */
++static void over_row(uint32_t *to, const uint32_t *from, int n, unsigned alpha)
++{
++    int i = 0;
++    const uint8x8_t a = vdup_n_u8((uint8_t)alpha);
++    for (; i + 8 <= n; i += 8) {
++        uint8x8x4_t s = vld4_u8((const uint8_t *)(from + i));
++        const uint64_t any = vget_lane_u64(vreinterpret_u64_u8(vorr_u8(s.val[3], vorr_u8(s.val[0], vorr_u8(s.val[1], s.val[2])))), 0);
++        if (!any) continue;
++        uint8x8x4_t d = vld4_u8((const uint8_t *)(to + i));
++        if (alpha != 255)
++            for (int c = 0; c < 4; ++c) s.val[c] = div255(vmull_u8(s.val[c], a));
++        const uint8x8_t rest = vmvn_u8(s.val[3]);
++        for (int c = 0; c < 3; ++c) d.val[c] = vqadd_u8(s.val[c], div255(vmull_u8(d.val[c], rest)));
++        vst4_u8((uint8_t *)(to + i), d);
++    }
++    for (; i < n; ++i) {
++        const uint32_t s = alpha == 255 ? from[i] : scale_pixel(from[i], alpha);
++        if (s) to[i] = add_pixels(s, scale_pixel(to[i], 255 - (s >> 24)));
++    }
++}
++
++/* to = colour x part + to x (1 - part), a row of one colour. */
++static void tint_row(uint32_t *to, int n, uint32_t colour, unsigned part)
++{
++    const uint32_t s = scale_pixel(colour | 0xff000000u, part);
++    const uint8x8_t rest = vdup_n_u8((uint8_t)(255 - part));
++    const uint8x16_t add = vreinterpretq_u8_u32(vdupq_n_u32(s));
++    int i = 0;
++    for (; i + 4 <= n; i += 4) {
++        const uint8x16_t d = vreinterpretq_u8_u32(vld1q_u32(to + i));
++        const uint8x16_t k = vcombine_u8(div255(vmull_u8(vget_low_u8(d), rest)), div255(vmull_u8(vget_high_u8(d), rest)));
++        vst1q_u32(to + i, vreinterpretq_u32_u8(vqaddq_u8(k, add)));
++    }
++    for (; i < n; ++i) to[i] = add_pixels(s, scale_pixel(to[i], 255 - part));
++}
++
++static inline void tint_pixel(uint32_t *to, uint32_t colour, float part)
++{
++    const unsigned a = (unsigned)(unit(part) * 255 + 0.5f);
++    if (a) *to = add_pixels(scale_pixel(colour | 0xff000000u, a), scale_pixel(*to, 255 - a));
++}
++
++static inline uint32_t lerp_pixel(uint32_t a, uint32_t b, uint32_t f) /* f 0..256 */
++{
++    const uint32_t rb = (((a & 0xff00ff) * (256 - f) + (b & 0xff00ff) * f + 0x800080) >> 8) & 0xff00ff;
++    const uint32_t ag = (((a >> 8) & 0xff00ff) * (256 - f) + ((b >> 8) & 0xff00ff) * f + 0x800080) & 0xff00ff00;
++    return rb | ag;
++}
++
++static void lerp_row(uint32_t *to, const uint32_t *a, const uint32_t *b, int n, unsigned f) /* f 0..255 */
++{
++    const uint8x8_t kb = vdup_n_u8((uint8_t)f), ka = vdup_n_u8((uint8_t)(255 - f));
++    int i = 0;
++    for (; i + 4 <= n; i += 4) {
++        const uint8x16_t p = vreinterpretq_u8_u32(vld1q_u32(a + i)), q = vreinterpretq_u8_u32(vld1q_u32(b + i));
++        const uint8x8_t lo = div255(vmlal_u8(vmull_u8(vget_low_u8(p), ka), vget_low_u8(q), kb));
++        const uint8x8_t hi = div255(vmlal_u8(vmull_u8(vget_high_u8(p), ka), vget_high_u8(q), kb));
++        vst1q_u32(to + i, vreinterpretq_u32_u8(vcombine_u8(lo, hi)));
++    }
++    for (; i < n; ++i) to[i] = scale_two(a[i], 255 - f, b[i], f);
++}
++
++/* ---- places ---- */
++
++static struct rect clip(struct rect a, struct rect b)
++{
++    a.x0 = maxi(a.x0, b.x0);
++    a.y0 = maxi(a.y0, b.y0);
++    a.x1 = mini(a.x1, b.x1);
++    a.y1 = mini(a.y1, b.y1);
++    return a;
++}
++
++static int empty(struct rect r) { return r.x0 >= r.x1 || r.y0 >= r.y1; }
++static const struct rect whole = {0, 0, PANEL_W, PANEL_H};
++
++/* A place in the scene as the panel sees it. */
++struct place { float x, y, w, h; };
++
++static struct place to_panel(const struct menu *m, float x, float y, float w, float h)
++{
++    if (!m->pak->landscape) return (struct place){x, y, w, h};
++    return (struct place){PANEL_W - (y + h), x, h, w};
++}
++
++static struct rect around(struct place p, float more)
++{
++    return clip((struct rect){floori(p.x - more), floori(p.y - more), ceili(p.x + p.w + more), ceili(p.y + p.h + more)}, whole);
++}
++
++static const uint32_t *pixels(const struct menu *m, unsigned id, int *w, int *h)
++{
++    const struct pak_sprite *s = &m->sprites[id];
++    *w = (int)(m->pak->landscape ? s->h : s->w);
++    *h = (int)(m->pak->landscape ? s->w : s->h);
++    return (const uint32_t *)((const uint8_t *)m->pak + s->offset);
++}
++
++static struct place sprite_place(const struct menu *m, const struct item *i)
++{
++    const struct pak_sprite *s = &m->sprites[i->sprite];
++    return to_panel(m, i->x, i->y, (float)s->w * i->s, (float)s->h * i->s);
++}
++
++/* Where a row of a rounded rectangle starts and ends. */
++static int rounded_row(struct place p, float r, int y, float *x0, float *x1)
++{
++    const float cy = (float)y + 0.5f;
++    if (cy < p.y || cy > p.y + p.h) return 0;
++    const float in = maxf(maxf(p.y + r - cy, cy - (p.y + p.h - r)), 0), cut = r > 0 ? r - rootf(maxf(r * r - in * in, 0)) : 0;
++    *x0 = p.x + cut;
++    *x1 = p.x + p.w - cut;
++    return *x1 > *x0;
++}
++
++static struct place card_place(const struct menu *m, int c, float k)
++{
++    const float *r = m->pak->card[c], w = r[2] * k, h = r[3] * k;
++    return to_panel(m, r[0] + r[2] / 2 - w / 2 + m->shift[c], r[1] + r[3] / 2 - h / 2, w, h);
++}
++
++#define CARD_RADIUS 76.0f
++#define ARC_RADIUS(m) ((m)->pak->button_r + 14)
++
++static struct rect item_rect(const struct menu *m, const struct item *i)
++{
++    switch (i->kind) {
++    case K_SPRITE: case K_EDGE: return around(sprite_place(m, i), 1);
++    case K_ARC: return around(to_panel(m, i->x, i->y, 0, 0), ARC_RADIUS(m) + 7);
++    case K_SHEEN: {
++        const float *r = m->pak->card[i->sprite], w = r[2] * SELECTED_K, h = r[3] * SELECTED_K;
++        const float x = r[0] + r[2] / 2 - w / 2 + m->shift[i->sprite], y = r[1] + r[3] / 2 - h / 2;
++        /* The band leans: 92 along for every 280 down, so its left end moves with the card's height. */
++        const float left = maxf(x + w * i->p - 140 - h * (92.0f / 280), x), right = minf(x + w * i->p + 140 + 32, x + w);
++        if (right <= left) return (struct rect){0, 0, 0, 0};
++        return around(to_panel(m, left, y, right - left, h), 0);
++    }
++    case K_OPEN: case K_PULSE: case K_BLACK: return whole;
++    }
++    return (struct rect){0, 0, 0, 0};
++}
++
++/* ---- drawing, each inside c ---- */
++
++static void draw_sprite(struct menu *m, const struct item *i, struct rect c)
++{
++    int sw, sh;
++    const uint32_t *src = pixels(m, i->sprite, &sw, &sh);
++    const struct place p = sprite_place(m, i);
++    const unsigned alpha = (unsigned)(unit(i->a) * 255 + 0.5f);
++    if (!alpha) return;
++    c = clip(c, around(p, 0));
++    if (empty(c)) return;
++    const int x = floori(p.x + 0.5f), y = floori(p.y + 0.5f);
++    if (absf(i->s - 1) < 0.0005f && absf(p.x - (float)x) < 0.02f && absf(p.y - (float)y) < 0.02f) {
++        c = clip(c, (struct rect){x, y, x + sw, y + sh});
++        for (int v = c.y0; v < c.y1; ++v)
++            over_row(m->work + (uint64_t)v * PANEL_W + c.x0, src + (uint64_t)(v - y) * (unsigned)sw + (c.x0 - x), c.x1 - c.x0, alpha);
++        return;
++    }
++    /* Bilinear, transparent outside. 16.16 steps in the source, sampled at pixel centres. */
++    const float step = 1 / i->s;
++    const int32_t fx = (int32_t)(step * 65536);
++    uint32_t mixed[PANEL_W + 2], row[PANEL_W];
++    const int left = floori(p.x);
++    const int32_t start = (int32_t)((((float)left + 0.5f - p.x) * step - 0.5f) * 65536) + (c.x0 - left) * fx;
++    const int first = maxi(start >> 16, -1), last = mini((int)((start + (int64_t)fx * (c.x1 - c.x0 - 1)) >> 16) + 1, sw);
++    if (last - first + 1 > PANEL_W + 2) return;
++    for (int v = c.y0; v < c.y1; ++v) {
++        const float at = ((float)v + 0.5f - p.y) * step - 0.5f;
++        const int sy = floori(at);
++        const unsigned f = (unsigned)((at - (float)sy) * 255);
++        if (sy < -1 || sy >= sh) continue;
++        static const uint32_t none[PANEL_W + 2];
++        const int from = maxi(first, 0), n = mini(last, sw - 1) - from + 1;
++        const uint32_t *a = sy < 0 ? none : src + (uint64_t)sy * (unsigned)sw + from;
++        const uint32_t *b = sy + 1 >= sh ? none : src + (uint64_t)(sy + 1) * (unsigned)sw + from;
++        if (n <= 0) continue;
++        mixed[0] = 0;
++        mixed[last - first] = 0;
++        lerp_row(mixed + (from - first), a, b, n, f);
++        int32_t u = start - first * 65536;
++        for (int k = 0; k < c.x1 - c.x0; ++k, u += fx) {
++            const int q = u >> 16;
++            row[k] = q < 0 || q >= last - first ? 0 : lerp_pixel(mixed[q], mixed[q + 1], ((uint32_t)u >> 8) & 255);
++        }
++        over_row(m->work + (uint64_t)v * PANEL_W + c.x0, row, c.x1 - c.x0, alpha);
++    }
++}
++
++/* The countdown's edge: the sprite is the closed line, the map says how far along it each of its pixels is. */
++static void draw_edge(struct menu *m, const struct item *i, struct rect c)
++{
++    int sw, sh;
++    const uint32_t *src = pixels(m, i->sprite, &sw, &sh);
++    const struct place p = sprite_place(m, i);
++    const int x = floori(p.x + 0.5f), y = floori(p.y + 0.5f), end = (int)(i->p * 65535);
++    c = clip(c, (struct rect){x, y, x + sw, y + sh});
++    const uint16_t *map = (const uint16_t *)m->edge;
++    for (int v = c.y0; v < c.y1; ++v) {
++        const uint64_t at = (uint64_t)(v - y) * (unsigned)sw - (unsigned)x;
++        uint32_t *to = m->work + (uint64_t)v * PANEL_W;
++        for (int u = c.x0; u < c.x1; ++u) {
++            const uint32_t s = src[at + (unsigned)u];
++            if (!s) continue;
++            const int left = end - map[at + (unsigned)u];
++            if (left <= 0) continue;
++            const uint32_t q = left < 160 ? scale_pixel(s, (uint32_t)left * 255 / 160) : s;
++            to[u] = add_pixels(q, scale_pixel(to[u], 255 - (q >> 24)));
++        }
++    }
++}
++
++static void edge_map(struct menu *m)
++{
++    int sw, sh;
++    pixels(m, SP_EDGE0, &sw, &sh);
++    const struct pak_sprite *s = &m->sprites[SP_EDGE0];
++    const float *r = m->pak->card[0], hw = r[2] * SELECTED_K / 2, hh = r[3] * SELECTED_K / 2, q = CARD_RADIUS;
++    const float side = 2 * (hw - q), down = 2 * (hh - q), bend = PI / 2 * q, all = 2 * side + 2 * down + 4 * bend;
++    uint16_t *map = (uint16_t *)m->edge;
++    for (int v = 0; v < sh; ++v)
++        for (int u = 0; u < sw; ++u) {
++            const float x = (float)s->x + (m->pak->landscape ? (float)v : (float)u) + 0.5f - (r[0] + r[2] / 2);
++            const float y = (float)s->y + (m->pak->landscape ? (float)(sw - 1 - u) : (float)v) + 0.5f - (r[1] + r[3] / 2);
++            const float cx = absf(x) - (hw - q), cy = absf(y) - (hh - q);
++            float at;
++            if (cx > 0 && cy > 0) {                 /* a bend: how far into it, clockwise */
++                const float t = turn(x > 0 ? cx : -cx, y > 0 ? cy : -cy) * 4;   /* quarter turns from the top */
++                if (x > 0 && y < 0) at = side / 2 + t * bend;
++                else if (x > 0) at = side / 2 + bend + down + (t - 1) * bend;
++                else if (y > 0) at = side * 1.5f + down + 2 * bend + (t - 2) * bend;
++                else at = side * 1.5f + 2 * down + 3 * bend + (t - 3) * bend;
++            } else if (cy - cx > 0 && y < 0) {
++                at = x >= 0 ? x : all + x;
++            } else if (cy - cx > 0) {
++                at = side + down + 2 * bend - x;
++            } else if (x > 0) {
++                at = side / 2 + bend + down / 2 + y;
++            } else {
++                at = side * 1.5f + down + 3 * bend + down / 2 - y;
++            }
++            map[(uint64_t)v * (unsigned)sw + (unsigned)u] = (uint16_t)(unit(at / all) * 65535);
++        }
++}
++
++/* Where the end of the line is, for what a shorter line uncovers. */
++static void edge_point(const struct menu *m, int card, float part, float *x, float *y)
++{
++    const float *r = m->pak->card[card], hw = r[2] * SELECTED_K / 2, hh = r[3] * SELECTED_K / 2, q = CARD_RADIUS;
++    const float side = 2 * (hw - q), down = 2 * (hh - q), bend = PI / 2 * q, all = 2 * side + 2 * down + 4 * bend;
++    const float cx = r[0] + r[2] / 2 + m->shift[card], cy = r[1] + r[3] / 2;
++    float at = unit(part) * all;
++    const struct { float len, x, y, dx, dy; } line[5] = {
++        {side / 2, 0, -hh, 1, 0}, {down, hw, -hh + q, 0, 1}, {side, hw - q, hh, -1, 0}, {down, -hw, hh - q, 0, -1},
++        {side / 2, -hw + q, -hh, 1, 0},
++    };
++    for (int n = 0; n < 5; ++n) {
++        if (at <= line[n].len || n == 4) {
++            at = minf(at, line[n].len);
++            *x = cx + line[n].x + line[n].dx * at;
++            *y = cy + line[n].y + line[n].dy * at;
++            return;
++        }
++        at -= line[n].len;
++        if (at <= bend) {                           /* near enough: the bend's box is dirtied whole */
++            *x = cx + (n == 0 || n == 1 ? hw - q / 2 : -hw + q / 2);
++            *y = cy + (n == 1 || n == 2 ? hh - q / 2 : -hh + q / 2);
++            return;
++        }
++        at -= bend;
++    }
++}
++
++static void draw_sheen(struct menu *m, const struct item *i, struct rect c)
++{
++    const struct place p = card_place(m, i->sprite, SELECTED_K);
++    const float *r = m->pak->card[i->sprite], w = r[2] * SELECTED_K, h = r[3] * SELECTED_K;
++    const float x = r[0] + r[2] / 2 - w / 2 + m->shift[i->sprite], y = r[1] + r[3] / 2 - h / 2;
++    const float sx = 280 / (280.0f * 280 + 92 * 92), sy = 92 / (280.0f * 280 + 92 * 92), at = x + w * i->p - 140;
++    for (int v = c.y0; v < c.y1; ++v) {
++        float x0, x1;
++        if (!rounded_row(p, CARD_RADIUS, v, &x0, &x1)) continue;
++        uint32_t *to = m->work + (uint64_t)v * PANEL_W;
++        const int from = maxi(c.x0, floori(x0) + 1), end = mini(c.x1, floori(x1));
++        for (int u = from; u < end; ++u) {
++            const float across = (float)u + 0.5f, down = (float)v + 0.5f;
++            const float t = m->pak->landscape ? (down - at) * sx + (PANEL_W - across - y) * sy : (across - at) * sx + (down - y) * sy;
++            if (t <= 0 || t >= 1) continue;
++            const unsigned a = (unsigned)((1 - absf(2 * t - 1)) * i->a * 255 + 0.5f);
++            if (a) to[u] = add_pixels(a * 0x01010101u, scale_pixel(to[u], 255 - a));
++        }
++    }
++}
++
++static void draw_arc(struct menu *m, const struct item *i, struct rect c)
++{
++    const struct place p = to_panel(m, i->x, i->y, 0, 0);
++    const float r = ARC_RADIUS(m);
++    c = clip(c, item_rect(m, i));
++    for (int v = c.y0; v < c.y1; ++v)
++        for (int u = c.x0; u < c.x1; ++u) {
++            const float dx = (float)u + 0.5f - p.x, dy = (float)v + 0.5f - p.y, d = rootf(dx * dx + dy * dy);
++            const float line = unit(5.5f - absf(d - r));
++            if (line <= 0) continue;
++            const float t = m->pak->landscape ? turn(dy, -dx) : turn(dx, dy);
++            tint_pixel(&m->work[(uint64_t)v * PANEL_W + (unsigned)u], 0xffffff, line * i->a * unit((i->p - t) * 2 * PI * r));
++        }
++}
++
++static struct place open_place(const struct menu *m, const struct item *i)
++{
++    const struct place a = card_place(m, i->sprite, SELECTED_K);
++    return (struct place){mix(a.x, 0, i->p), mix(a.y, 0, i->p), mix(a.w, PANEL_W, i->p), mix(a.h, PANEL_H, i->p)};
++}
++
++static void draw_open(struct menu *m, const struct item *i, struct rect c)
++{
++    const struct place p = open_place(m, i);
++    const unsigned dark = (unsigned)((0.35f + 0.6f * i->p) * 255);
++    for (int v = c.y0; v < c.y1; ++v) {
++        float x0, x1;
++        if (!rounded_row(p, CARD_RADIUS * (1 - i->p), v, &x0, &x1)) continue;
++        const int from = maxi(c.x0, floori(x0 + 0.5f)), end = mini(c.x1, floori(x1 + 0.5f));
++        if (from >= end) continue;
++        uint32_t *to = m->work + (uint64_t)v * PANEL_W + from;
++        copy_row(to, m->glass + (uint64_t)v * PANEL_W + from, end - from);
++        tint_row(to, end - from, 0x04080b, dark);
++    }
++}
++
++static void draw_pulse(struct menu *m, const struct item *i, struct rect c)
++{
++    const float *t = m->pak->tint[i->sprite], r = i->p, half = 7;
++    const uint32_t colour = (uint32_t)t[0] << 16 | (uint32_t)t[1] << 8 | (uint32_t)t[2];
++    for (int v = c.y0; v < c.y1; ++v) {
++        const float dy = (float)v + 0.5f - i->y, o = (r + half) * (r + half) - dy * dy, n = (r - half) * (r - half) - dy * dy;
++        if (o <= 0) continue;
++        const float out = rootf(o), in = n > 0 && r > half ? rootf(n) : 0;
++        uint32_t *to = m->work + (uint64_t)v * PANEL_W;
++        for (int s = 0; s < 2; ++s) {
++            const int from = maxi(c.x0, floori(s ? i->x + in : i->x - out)), end = mini(c.x1, ceili(s ? i->x + out : i->x - in));
++            for (int u = from; u < end; ++u) {
++                const float dx = (float)u + 0.5f - i->x;
++                tint_pixel(&to[u], colour, i->a * unit(half + 0.5f - absf(rootf(dx * dx + dy * dy) - r)));
++            }
++        }
++    }
++}
++
++static void draw_item(struct menu *m, const struct item *i, struct rect c)
++{
++    c = clip(c, item_rect(m, i));
++    if (empty(c)) return;
++    switch (i->kind) {
++    case K_SPRITE: draw_sprite(m, i, c); break;
++    case K_EDGE: draw_edge(m, i, c); break;
++    case K_SHEEN: draw_sheen(m, i, c); break;
++    case K_ARC: draw_arc(m, i, c); break;
++    case K_OPEN: draw_open(m, i, c); break;
++    case K_PULSE: draw_pulse(m, i, c); break;
++    case K_BLACK:
++        for (int v = c.y0; v < c.y1; ++v)
++            tint_row(m->work + (uint64_t)v * PANEL_W + c.x0, c.x1 - c.x0, 0, (unsigned)(unit(i->a) * 255 + 0.5f));
++        break;
++    }
++}
++
++/* ---- the light behind the cards, kept in base ---- */
++
++static struct place glow_place(const struct menu *m, int c)
++{
++    const float *r = m->pak->card[c], R = r[2] * 0.95f;
++    return to_panel(m, r[0] + r[2] / 2 + m->shift[c] - R, r[1] + r[3] / 2 - R, 2 * R, 2 * R);
++}
++
++static void paint_base(struct menu *m, struct rect c)
++{
++    int w, h;
++    const uint32_t *back = pixels(m, SP_BACK, &w, &h);
++    for (int v = c.y0; v < c.y1; ++v)
++        copy_row(m->base + (uint64_t)v * PANEL_W + c.x0, back + (uint64_t)v * PANEL_W + c.x0, c.x1 - c.x0);
++    for (int n = 0; n < 2; ++n) {
++        if (m->base_glow[n] <= 0 || !(m->present & 1 << n)) continue;
++        const struct place p = glow_place(m, n);
++        const struct rect g = clip(c, around(p, 0));
++        const float R = p.w / 2, r0 = m->pak->card[n][2] * 0.2f, k = 0.32f * m->base_glow[n] / (R - r0), *t = m->pak->tint[n];
++        const float32x4_t ramp = {0.5f, 1.5f, 2.5f, 3.5f};
++        for (int v = g.y0; v < g.y1; ++v) {
++            const float dy = (float)v + 0.5f - (p.y + R), o = R * R - dy * dy;
++            if (o <= 0) continue;
++            const int from = maxi(g.x0, floori(p.x + R - rootf(o))) & ~3, end = mini(g.x1, ceili(p.x + R + rootf(o)));
++            uint32_t *to = m->base + (uint64_t)v * PANEL_W;
++            for (int u = maxi(from, 0); u + 4 <= PANEL_W && u < end; u += 4) {
++                const float32x4_t dx = vaddq_f32(ramp, vdupq_n_f32((float)u - (p.x + R)));
++                const float32x4_t d = vsqrtq_f32(vmlaq_f32(vdupq_n_f32(dy * dy), dx, dx));
++                const float32x4_t a = vminq_f32(vmaxq_f32(vmulq_n_f32(vsubq_f32(vdupq_n_f32(R), d), k), vdupq_n_f32(0)),
++                                                vdupq_n_f32(0.32f * m->base_glow[n]));
++                const uint32x4_t red = vcvtq_u32_f32(vmulq_n_f32(a, t[0])), green = vcvtq_u32_f32(vmulq_n_f32(a, t[1]));
++                const uint32x4_t blue = vcvtq_u32_f32(vmulq_n_f32(a, t[2]));
++                const uint32x4_t add = vorrq_u32(vorrq_u32(vshlq_n_u32(red, 16), vshlq_n_u32(green, 8)), blue);
++                vst1q_u32(to + u, vreinterpretq_u32_u8(vqaddq_u8(vreinterpretq_u8_u32(vld1q_u32(to + u)), vreinterpretq_u8_u32(add))));
++            }
++        }
++    }
++}
++
++static void paint_glass(struct menu *m)
++{
++    int w, h;
++    const uint32_t *src = pixels(m, SP_GLASS, &w, &h);
++    uint32_t mixed[PANEL_W / 4 + 1];
++    for (int v = 0; v < PANEL_H; ++v) {
++        const float at = maxf(((float)v + 0.5f) / 4 - 0.5f, 0);
++        const int y = mini((int)at, h - 1);
++        lerp_row(mixed, src + (uint64_t)y * (unsigned)w, src + (uint64_t)mini(y + 1, h - 1) * (unsigned)w, w, (unsigned)((at - (float)y) * 255));
++        mixed[w] = mixed[w - 1];
++        for (int u = 0; u < PANEL_W; ++u) {
++            const int q = maxi(u * 64 + 32 - 128, 0);
++            m->glass[(uint64_t)v * PANEL_W + (unsigned)u] = lerp_pixel(mixed[q >> 8], mixed[(q >> 8) + 1], (uint32_t)q & 255);
++        }
++    }
++}
++
++/* ---- the list ---- */
++
++static struct item *put(struct menu *m, int kind, int sprite)
++{
++    struct item *i = &m->now[m->now_count < MAX_ITEMS ? m->now_count++ : MAX_ITEMS - 1];
++    *i = (struct item){(uint8_t)kind, (uint8_t)sprite, 0, 0, 1, 1, 0};
++    return i;
++}
++
++/* A sprite about a point of the scene it was drawn for, moved to another point and scaled there. */
++static struct item *about(struct menu *m, int sprite, float px, float py, float x, float y, float s, float a)
++{
++    const struct pak_sprite *q = &m->sprites[sprite];
++    if (a < 0.004f) return 0;
++    struct item *i = put(m, K_SPRITE, sprite);
++    if (absf(s - 1) < 0.0012f) s = 1;
++    i->x = x + ((float)q->x - px) * s;
++    i->y = y + ((float)q->y - py) * s;
++    i->s = s;
++    i->a = a;
++    if (s == 1) {                   /* quarters of a pixel are as fine as anything moves */
++        i->x = (float)floori(i->x * 4 + 0.5f) / 4;
++        i->y = (float)floori(i->y * 4 + 0.5f) / 4;
++    }
++    return i;
++}
++
++static struct item *plain(struct menu *m, int sprite, float dy, float a)
++{
++    const struct pak_sprite *q = &m->sprites[sprite];
++    return about(m, sprite, (float)q->x, (float)q->y, (float)q->x, (float)floori((float)q->y + dy + 0.5f), 1, a);
++}
++
++static float hash(float n)
++{
++    const float s = sine(n * 1.7f + 0.3f) * 437.585f;
++    return s - (float)floori(s);
++}
++
++static void list_sky(struct menu *m)
++{
++    const float W = (float)m->pak->width, H = (float)m->pak->height, t = m->time;
++    for (unsigned n = 0; n < m->pak->stars && n < 48; ++n) {
++        const struct pak_star *s = &m->stars[n];
++        const float v = 0.5f + 0.5f * sine(t * s->rate + s->phase), k = (0.8f + 1.1f * v) / 1.9f;
++        const struct pak_sprite *q = &m->sprites[SP_STAR];
++        const float shown = (float)floori(v * 0.9f * 32) / 32;
++        about(m, SP_STAR, (float)q->x + (float)q->w / 2, (float)q->y + (float)q->h / 2, s->x, s->y,
++              (float)floori(k * 16 + 0.5f) / 16, shown);
++    }
++    const float a = t * 0.09f + 2.5f;
++    const struct pak_sprite *q = &m->sprites[SP_MOON];
++    about(m, SP_MOON, (float)q->x + (float)q->w / 2, (float)q->y + (float)q->h / 2, W * 0.52f + sine(a + PI / 2) * W * 0.43f,
++          H * 0.36f + sine(a) * H * 0.24f, 1, 1);
++    const float round = (t + 2) / 6.5f, k = (round - (float)floori(round)) * 6.5f / 1.1f, s = (float)floori(round);
++    if (k < 1) {
++        q = &m->sprites[SP_METEOR];
++        about(m, SP_METEOR, (float)q->x + (float)q->w, (float)q->y + (float)q->h, W * (0.12f + 0.6f * hash(s)) + k * W * 0.24f,
++              H * (0.04f + 0.2f * hash(s + 9)) + k * H * 0.2f, 1, sine(k * PI));
++    }
++}
++
++static void list_card(struct menu *m, int c, float bright)
++{
++    const float *r = m->pak->card[c], sel = m->select[c];
++    const float d = ease_out((m->age - 0.15f - (float)c * 0.12f) / 0.8f);
++    if (d <= 0.004f) return;
++    const float k = (1 + (SELECTED_K - 1) * sel) * (1 - 0.06f * m->press[c]) * mix(0.9f, 1, d);
++    const float px = r[0] + r[2] / 2, py = r[1] + r[3] / 2, x = px + m->shift[c], y = py + (1 - d) * 140;
++    const int busy = m->running && c == m->target && m->go == MENU_NONE;
++    const float ks = k / SELECTED_K;
++    const int still = sel > 0.996f && absf(ks - 1) < 0.0012f && d > 0.999f;
++
++    if (sel < 0.996f) about(m, SP_CARD0 + c, px, py, x, y, k, d);
++    if (sel > 0.004f) about(m, SP_CARD0_SEL + c, px, py, x, y, ks, d * sel);
++    if (still) {
++        const float at = m->time * 0.28f + (float)c * 0.5f, p = (at / 1.7f - (float)floori(at / 1.7f)) * 1.7f - 0.35f;
++        if (p < 1.25f) {
++            struct item *i = put(m, K_SHEEN, c);
++            i->p = p;
++            i->a = 0.16f * bright;
++        }
++    }
++    if (busy && still) {
++        const struct pak_sprite *q = &m->sprites[SP_EDGE0 + c];
++        struct item *i = put(m, K_EDGE, SP_EDGE0 + c);
++        i->x = (float)floori((float)q->x + m->shift[c] + 0.5f);
++        i->y = (float)q->y;
++        i->p = unit(m->count / m->timeout);
++    }
++    const float bob = sine(m->time * 1.3f + (float)c * 2) * 8 * sel;
++    about(m, SP_ICON0 + c, px, py, x, y + bob, ks, d);
++    if (c == 1)
++        for (int n = 0; n < 9; ++n) {
++            const float v = sine(m->time * 2 + (float)n * 0.7f);
++            about(m, SP_DOT, px, py, x + (float)(n % 3) * m->pak->dot[0] * ks, y + bob + (float)(n / 3) * m->pak->dot[1] * ks, ks,
++                  d * (float)floori((0.55f + 0.45f * v * v) * 32) / 32);
++        }
++    if (busy) {
++        /* Digits first, then the words; centred together. */
++        int n = maxi(ceili(m->count), 1);
++        int digit[4], digits = 0;
++        do digit[digits++] = n % 10; while ((n /= 10) && digits < 4);
++        float w = (float)m->sprites[SP_SUB_COUNT].w;
++        for (int j = 0; j < digits; ++j) w += (float)m->sprites[SP_DIGIT0 + digit[j]].w;
++        const float own = m->pak->card[1][0] + m->pak->card[1][2] / 2;  /* the sprites were drawn starting at the second card's middle */
++        float at = -w / 2 * ks;
++        for (int j = digits; j-- > 0; at += (float)m->sprites[SP_DIGIT0 + digit[j]].w * ks)
++            about(m, SP_DIGIT0 + digit[j], own, py, x + at, y, ks, d);
++        about(m, SP_SUB_COUNT, own, py, x + at, y, ks, d);
++    } else {
++        const int s = c == 0 ? SP_SUB_VERSION : m->target == 1 ? SP_SUB_DEFAULT : SP_SUB_TAP;
++        const float *o = m->pak->card[c == 0 ? 0 : 1];
++        about(m, s, o[0] + o[2] / 2, py, x, y, ks, d);
++    }
++}
++
++static void list_menu(struct menu *m, float bright)
++{
++    const float in = ease_out(m->age / 0.9f);
++    plain(m, SP_TITLE, -(1 - in) * 40, in);
++    for (int c = 0; c < 2; ++c)
++        if (m->present & 1 << c) list_card(m, c, bright);
++    for (int n = 0; n < 4; ++n) {
++        const float d = ease_out((m->age - 0.5f - (float)n * 0.07f) / 0.7f), *b = m->pak->button[n];
++        const float k = m->down_button == n ? 0.92f : 1, y = b[1] + (1 - d) * 80;
++        if (d <= 0.004f) continue;
++        about(m, SP_BUTTON0 + n, b[0], b[1], b[0], y, k, d);
++        about(m, m->down_button == n && n < 3 ? SP_HOLD : SP_LABEL0 + n, m->down_button == n && n < 3 ? m->pak->button[0][0] : b[0], b[1],
++              b[0], y, 1, d);
++        const float h = n < 3 ? (m->selected == n + 2 ? 1 : m->hold[n]) : 0;
++        if (h > 0) {
++            struct item *i = put(m, K_ARC, n);
++            i->x = b[0];
++            i->y = y;
++            i->p = h;
++            i->a = m->selected == n + 2 ? 0.75f : 1;
++        }
++    }
++    plain(m, m->touch == TOUCH_STARTING ? SP_HINT_WAIT : m->touch == TOUCH_ABSENT ? SP_HINT_KEYS : m->running ? SP_HINT_PAUSE : SP_HINT_TAP,
++          0, in);
++}
++
++#define GO_SECONDS  1.0f
++#define BYE_SECONDS 0.9f
++
++static void list_go(struct menu *m)
++{
++    const float t = m->go_age, W = (float)m->pak->width, H = (float)m->pak->height;
++    if (m->go <= MENU_ANDROID) {
++        const int c = (int)m->go;
++        const float e = ease(t / 0.62f), *r = m->pak->card[c];
++        struct item *i = put(m, K_OPEN, c);
++        i->p = e;
++        const struct place p = open_place(m, i);
++        if (t < 0.9f) {
++            i = put(m, K_PULSE, c);
++            i->x = p.x + p.w / 2;
++            i->y = p.y + p.h / 2;
++            i->p = mix(400, maxf(W, H) * 0.62f, ease_out(t / 0.9f));
++            i->a = 0.4f * (1 - unit(t / 0.9f));
++        }
++        /* The icon grows from its place on the card to the middle of the screen. */
++        const float px = r[0] + r[2] / 2, py = r[1] + r[3] / 2, k = mix(1, 190.0f / 150 / SELECTED_K, e);
++        const float x = mix(px + m->shift[c], W / 2, e), y = mix(py, H / 2 + 60, e);
++        about(m, SP_ICON0 + c, px, py, x, y, k, 1);
++        if (c == 1)
++            for (int n = 0; n < 9; ++n)
++                about(m, SP_DOT, px, py, x + (float)(n % 3) * m->pak->dot[0] * k, y + (float)(n / 3) * m->pak->dot[1] * k, k, 1);
++        const float a = unit((t - 0.55f) / 0.35f);
++        plain(m, SP_BAR, 0, a);
++        plain(m, SP_GO0 + c, 0, a);
++    } else {
++        const float a = ease(t / 0.5f);
++        put(m, K_BLACK, 0)->a = a;
++        plain(m, SP_BYE0 + ((int)m->go - MENU_RESET), 0, unit((t - 0.15f) * 3));
++    }
++}
++
++/* ---- frames ---- */
++
++static void dirty(struct menu *m, struct rect r)
++{
++    r = clip(r, whole);
++    if (empty(r) || m->all_dirty) return;
++    for (int n = 0; n < m->dirty_count; ++n) {
++        struct rect *d = &m->dirty[n];
++        const struct rect u = {mini(d->x0, r.x0), mini(d->y0, r.y0), maxi(d->x1, r.x1), maxi(d->y1, r.y1)};
++        const int64_t both = (int64_t)(u.x1 - u.x0) * (u.y1 - u.y0);
++        const int64_t each = (int64_t)(d->x1 - d->x0) * (d->y1 - d->y0) + (int64_t)(r.x1 - r.x0) * (r.y1 - r.y0);
++        if (both <= each + 2048) {
++            *d = m->dirty[--m->dirty_count];
++            dirty(m, u);
++            return;
++        }
++    }
++    if (m->dirty_count == MAX_DIRTY) m->all_dirty = 1;
++    else m->dirty[m->dirty_count++] = r;
++}
++
++static int same(const struct item *a, const struct item *b)
++{
++    return a->kind == b->kind && a->sprite == b->sprite && a->x == b->x && a->y == b->y && a->s == b->s && a->a == b->a && a->p == b->p;
++}
++
++uint64_t menu_draw(struct menu *m, uint32_t *panel)
++{
++    m->now_count = 0;
++    const int opened = m->go >= MENU_MACOS && m->go <= MENU_ANDROID && m->go_age >= 0.62f;
++    if (!opened) {
++        list_sky(m);
++        list_menu(m, 1);
++    }
++    if (m->go != MENU_NONE) list_go(m);
++    if (m->fade > 0) put(m, K_BLACK, 0)->a = m->fade;
++
++    /* The light follows the selection in steps too small to see. */
++    const float in = ease_out(m->age / 0.9f);
++    for (int n = 0; n < 2; ++n) {
++        const float want = (float)floori(m->select[n] * in * 48 + 0.5f) / 48;
++        if (want == m->base_glow[n]) continue;
++        m->base_glow[n] = want;
++        const struct rect g = around(glow_place(m, n), 1);
++        paint_base(m, g);
++        dirty(m, g);
++    }
++    /* Items that stayed in their order are compared one to one; stars come first and go in and out, so match by the end too. */
++    int head = 0, tail = 0;
++    while (head < m->now_count && head < m->shown_count && same(&m->now[head], &m->shown[head])) ++head;
++    while (tail < m->now_count - head && tail < m->shown_count - head &&
++           same(&m->now[m->now_count - 1 - tail], &m->shown[m->shown_count - 1 - tail])) ++tail;
++    int o = head;
++    for (int n = head; n < m->now_count - tail; ++n) {
++        const struct item *i = &m->now[n];
++        int at = o;
++        while (at < m->shown_count - tail && !(m->shown[at].kind == i->kind && m->shown[at].sprite == i->sprite)) ++at;
++        if (at == m->shown_count - tail) {          /* new */
++            dirty(m, item_rect(m, i));
++            continue;
++        }
++        for (; o < at; ++o) dirty(m, item_rect(m, &m->shown[o]));
++        const struct item *was = &m->shown[o++];
++        if (same(i, was)) continue;
++        if (i->kind == K_EDGE && i->x == was->x && i->y == was->y) {
++            /* Only the end of the line moved. */
++            const float a = minf(i->p, was->p), b = maxf(i->p, was->p);
++            for (float t = a; ; t = minf(t + 0.02f, b)) {
++                float x, y;
++                edge_point(m, i->sprite - SP_EDGE0, t, &x, &y);
++                dirty(m, around(to_panel(m, x, y, 0, 0), 112));
++                if (t >= b) break;
++            }
++            continue;
++        }
++        dirty(m, item_rect(m, was));
++        dirty(m, item_rect(m, i));
++    }
++    for (; o < m->shown_count - tail; ++o) dirty(m, item_rect(m, &m->shown[o]));
++
++    if (m->all_dirty) {
++        m->dirty[0] = whole;
++        m->dirty_count = 1;
++    }
++    uint64_t wrote = 0;
++    for (int d = 0; d < m->dirty_count; ++d) {
++        const struct rect c = m->dirty[d];
++        const int w = c.x1 - c.x0;
++        int from = 0;
++        for (int n = m->now_count; n-- > 0;)        /* nothing below a card that fills the panel shows */
++            if (m->now[n].kind == K_OPEN && m->now[n].p >= 1) { from = n; break; }
++        if (!from)
++            for (int v = c.y0; v < c.y1; ++v)
++                copy_row(m->work + (uint64_t)v * PANEL_W + c.x0, m->base + (uint64_t)v * PANEL_W + c.x0, w);
++        for (int n = from; n < m->now_count; ++n) draw_item(m, &m->now[n], c);
++        for (int v = c.y0; v < c.y1; ++v)
++            copy_row(panel + (uint64_t)v * PANEL_W + c.x0, m->work + (uint64_t)v * PANEL_W + c.x0, w);
++        wrote += (uint64_t)w * (unsigned)(c.y1 - c.y0);
++    }
++    for (int n = 0; n < m->now_count; ++n) m->shown[n] = m->now[n];
++    m->shown_count = m->now_count;
++    m->dirty_count = 0;
++    m->all_dirty = 0;
++    return wrote;
++}
++
++/* ---- behaviour ---- */
++
++int pak_check(const void *pak, uint64_t bytes)
++{
++    const struct pak_header *h = pak;
++    if (bytes < sizeof(*h) + SP_COUNT * sizeof(struct pak_sprite) || bytes > PAK_MAX_BYTES || (bytes & 7)) return 1;
++    if (h->magic != PAK_MAGIC || h->version != PAK_VERSION || h->count != SP_COUNT || h->bytes != bytes) return 2;
++    if (h->landscape > 1 || h->width != (h->landscape ? PANEL_H : PANEL_W) || h->height != (h->landscape ? PANEL_W : PANEL_H)) return 3;
++    const uint64_t tables = sizeof(*h) + SP_COUNT * sizeof(struct pak_sprite);
++    if (h->stars > 48 || tables + h->stars * sizeof(struct pak_star) > bytes) return 4;
++    const uint64_t *w = pak;
++    const uint64_t at = (uint64_t)((const uint8_t *)&h->sum - (const uint8_t *)pak) / 8;
++    uint64_t sum = 0;
++    for (uint64_t n = 0; n < bytes / 8; ++n) sum = (sum << 1 | sum >> 63) + (n == at ? 0 : w[n]);
++    if (sum != h->sum) return 5;
++    const struct pak_sprite *s = (const void *)(h + 1);
++    for (unsigned n = 0; n < SP_COUNT; ++n) {
++        if (!s[n].w || !s[n].h || s[n].w > PANEL_H || s[n].h > PANEL_H || (s[n].offset & 63) || s[n].offset < tables) return 6;
++        if ((h->landscape ? s[n].h : s[n].w) > PANEL_W) return 6;
++        if (s[n].offset > bytes || (uint64_t)s[n].w * s[n].h * 4 > bytes - s[n].offset) return 7;
++    }
++    if (s[SP_BACK].w != h->width || s[SP_BACK].h != h->height) return 8;
++    if (s[SP_GLASS].w != h->width / 4 || s[SP_GLASS].h != h->height / 4) return 8;
++    if (s[SP_EDGE0].w != s[SP_EDGE1].w || s[SP_EDGE0].h != s[SP_EDGE1].h || (uint64_t)s[SP_EDGE0].w * s[SP_EDGE0].h * 2 > (8u << 20)) return 9;
++    return 0;
++}
++
++static void use_pak(struct menu *m, const void *pak)
++{
++    m->pak = pak;
++    m->sprites = (const void *)(m->pak + 1);
++    m->stars = (const void *)(m->sprites + SP_COUNT);
++    const float (*c)[4] = m->pak->card;
++    for (int n = 0; n < 2; ++n) {                   /* one system alone stands in the middle */
++        m->shift[n] = 0;
++        if (m->present != 3 && m->pak->landscape) m->shift[n] = (float)m->pak->width / 2 - (c[n][0] + c[n][2] / 2);
++    }
++    m->base_glow[0] = m->base_glow[1] = 0;
++    m->all_dirty = 1;
++    m->shown_count = 0;
++    paint_base(m, whole);
++    paint_glass(m);
++    edge_map(m);
++}
++
++void menu_init(struct menu *m, const void *pak, void *scratch, int present, int target, float timeout, float idle_limit)
++{
++    uint8_t *raw = (uint8_t *)m;
++    for (unsigned n = 0; n < sizeof(*m); ++n) __asm__ volatile("strb wzr, [%0]" :: "r"(raw + n) : "memory");
++    m->base = scratch;
++    m->work = m->base + PANEL_PIXELS;
++    m->glass = m->work + PANEL_PIXELS;
++    m->edge = m->glass + PANEL_PIXELS;
++    m->present = present;
++    m->target = m->selected = target;
++    m->timeout = m->count = timeout;
++    m->idle_limit = idle_limit;
++    m->running = 1;
++    m->select[target] = 1;
++    m->down_card = m->down_button = -1;
++    m->go = MENU_NONE;
++    m->fade = 1;
++    use_pak(m, pak);
++}
++
++void menu_relayout(struct menu *m, const void *pak)
++{
++    use_pak(m, pak);
++    m->age = 0;
++    m->fade = 1;
++    m->go = MENU_NONE;
++    m->go_age = 0;
++    m->down = 0;
++    m->down_card = m->down_button = -1;
++}
++
++static void choose(struct menu *m, enum menu_action a)
++{
++    m->go = a;
++    m->go_age = 0;
++    m->running = 0;
++    m->down_card = m->down_button = -1;
++    if (a <= MENU_ANDROID) {
++        m->selected = (int)a;
++        m->select[a] = 1;
++        m->select[!a] = 0;
++    }
++}
++
++static void find(const struct menu *m, float x, float y, int *card, int *button)
++{
++    *card = *button = -1;
++    for (int n = 0; n < 2; ++n) {
++        const float *r = m->pak->card[n], cx = x - m->shift[n];
++        if ((m->present & 1 << n) && cx > r[0] && cx < r[0] + r[2] && y > r[1] && y < r[1] + r[3]) *card = n;
++    }
++    for (int n = 0; n < 4; ++n) {
++        const float dx = x - m->pak->button[n][0], dy = y - m->pak->button[n][1] - 24, r = m->pak->button_r + 44;
++        if (dx * dx + dy * dy < r * r) *button = n;
++    }
++}
++
++void menu_pointer(struct menu *m, int down, int px, int py)
++{
++    if (m->go != MENU_NONE || m->age < 0.5f) {
++        m->down = down;                             /* a finger that was already there presses nothing */
++        return;
++    }
++    const float x = m->pak->landscape ? (float)py : (float)px, y = m->pak->landscape ? (float)(PANEL_W - 1 - px) : (float)py;
++    int card, button;
++    find(m, x, y, &card, &button);
++    if (down && !m->down) {
++        m->running = 0;
++        m->down_card = card;
++        m->down_button = button;
++        if (card >= 0) m->selected = card;
++        else if (m->selected > 1) m->selected = m->target;
++    } else if (down) {
++        if (card != m->down_card || button != m->down_button) m->down_card = m->down_button = -1;
++    } else if (m->down) {
++        const int c = m->down_card, b = m->down_button;
++        m->down_card = m->down_button = -1;
++        if (c >= 0) choose(m, (enum menu_action)c);
++        else if (b == 3) choose(m, MENU_ROTATE);
++    }
++    m->down = down;
++    m->idle = 0;
++}
++
++void menu_key(struct menu *m, int step)
++{
++    if (m->go != MENU_NONE) return;
++    m->idle = 0;
++    m->running = 0;
++    if (!step) {
++        choose(m, (enum menu_action)m->selected);
++        return;
++    }
++    do m->selected = (m->selected + step + 5) % 5;
++    while (m->selected < 2 && !(m->present & 1 << m->selected));
++}
++
++void menu_step(struct menu *m, float dt)
++{
++    dt = minf(maxf(dt, 0), 0.1f);
++    m->time += dt;
++    m->age += dt;
++    m->fade = maxf(m->fade - dt / 0.35f, 0);
++    for (int n = 0; n < 2; ++n) {
++        const float s = m->selected == n, p = m->down_card == n;
++        m->select[n] += (s - m->select[n]) * follow(dt * 11);
++        if (absf(s - m->select[n]) < 0.004f) m->select[n] = s;
++        m->press[n] += (p - m->press[n]) * follow(dt * 20);
++        if (absf(p - m->press[n]) < 0.004f) m->press[n] = p;
++    }
++    if (m->go != MENU_NONE) {
++        m->go_age += dt;
++        return;
++    }
++    if (m->running) {
++        if (m->age > 0.9f) m->count -= dt;
++        if (m->count <= 0) {
++            choose(m, (enum menu_action)m->target);
++            return;
++        }
++    } else if (!m->down && (m->idle += dt) >= m->idle_limit) {
++        m->running = 1;                             /* nobody there: count again */
++        m->count = m->timeout;
++        m->selected = m->target;
++        m->idle = 0;
++    }
++    for (int n = 0; n < 3; ++n) {
++        if (m->down_button == n) {
++            m->hold[n] += dt;
++            if (m->hold[n] >= 1) {
++                choose(m, (enum menu_action)(MENU_RESET + n));
++                return;
++            }
++        } else {
++            m->hold[n] = maxf(m->hold[n] - dt * 4, 0);
++        }
++    }
++}
++
++enum menu_action menu_done(const struct menu *m)
++{
++    if (m->go == MENU_NONE) return MENU_NONE;
++    if (m->go == MENU_ROTATE) return MENU_ROTATE;
++    return m->go_age >= (m->go <= MENU_ANDROID ? GO_SECONDS : BYE_SECONDS) ? m->go : MENU_NONE;
++}
++
++/* ---- after the menu ---- */
++
++int menu_tail_init(struct tail *t, const struct menu *m)
++{
++    int w, h;
++    const struct pak_sprite *s = &m->sprites[SP_BAR];
++    pixels(m, SP_BAR, &w, &h);
++    const struct place p = to_panel(m, (float)s->x, (float)s->y, (float)s->w, (float)s->h);
++    t->landscape = (int)m->pak->landscape;
++    t->length = (int)s->w;
++    t->thick = (int)s->h;
++    t->time = 0;
++    t->at = around(p, 0);
++    return t->length <= 640 && t->thick <= 64;
++}
++
++void menu_tail_draw(struct tail *t, uint32_t *panel, float dt)
++{
++    t->time += dt;
++    /* A light runs along the bar; its round ends stay as the menu drew them. */
++    const float phase = t->time / 1.4f, at = ((phase - (float)floori(phase)) * 1.6f - 0.3f) * (float)t->length;
++    const int inset = t->thick / 2, from = inset, end = t->length - inset;
++    for (int n = from; n < end; ++n) {
++        const float d = absf((float)n - at) / ((float)t->length * 0.28f), v = d < 1 ? (1 - d) * (1 - d) * (1 + 2 * d) : 0;
++        t->row[0][n] = (0x36u + (uint32_t)(v * 0xc9)) * 0x010101u;
++    }
++    for (int k = 3; k < t->thick - 3; ++k)
++        for (int n = from; n < end; ++n) {
++            const int x = t->landscape ? t->at.x0 + k : t->at.x0 + n, y = t->landscape ? t->at.y0 + n : t->at.y0 + k;
++            panel[(uint64_t)y * PANEL_W + (unsigned)x] = t->row[0][n];
++        }
++}
+diff --git a/y700_menu/scene.h b/y700_menu/scene.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..93553acb1e4f26b569809521cb747f9fdc574922
+--- /dev/null
++++ b/y700_menu/scene.h
+@@ -0,0 +1,113 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/* The touch boot menu's picture and behaviour, without UEFI: scene.c also builds on the host for the tests.
++ * Lengths are in panel pixels unless they say otherwise. "Scene" axes are the layout's (3040x1904 in landscape), "panel" axes
++ * are the frame buffer's (1904x3040); sprites are stored turned to the panel. */
++#ifndef Y700_MENU_SCENE_H
++#define Y700_MENU_SCENE_H
++#include <stdint.h>
++
++#define PANEL_W 1904
++#define PANEL_H 3040
++#define PANEL_PIXELS ((uint64_t)PANEL_W * PANEL_H)
++
++#define PAK_MAGIC   0x314e4d3030375955ULL /* "UY700MN1" */
++#define PAK_VERSION 1u
++#define PAK_MAX_BYTES (96u << 20)
++
++/* One list for assets.py, which reads this file, and for the code. */
++enum menu_sprite {
++    SP_BACK,        /* the whole scene without what moves */
++    SP_GLASS,       /* the blurred scene at a quarter of the size, behind an opening card */
++    SP_CARD0, SP_CARD1, SP_CARD0_SEL, SP_CARD1_SEL,
++    SP_EDGE0, SP_EDGE1,
++    SP_ICON0, SP_ICON1, SP_DOT,
++    SP_SUB_VERSION, SP_SUB_DEFAULT, SP_SUB_TAP, SP_SUB_COUNT,
++    SP_DIGIT0, SP_DIGIT9 = SP_DIGIT0 + 9,
++    SP_TITLE,
++    SP_HINT_WAIT, SP_HINT_PAUSE, SP_HINT_TAP, SP_HINT_KEYS,
++    SP_BUTTON0, SP_BUTTON3 = SP_BUTTON0 + 3,
++    SP_LABEL0, SP_LABEL3 = SP_LABEL0 + 3,
++    SP_HOLD,
++    SP_GO0, SP_GO1, SP_BYE0, SP_BYE2 = SP_BYE0 + 2,
++    SP_BAR,
++    SP_STAR, SP_MOON, SP_METEOR,
++    SP_COUNT
++};
++
++struct pak_header {
++    uint64_t magic;
++    uint32_t version, count;
++    uint32_t width, height;     /* the scene */
++    uint32_t landscape, stars;
++    uint64_t bytes, sum;        /* of the file, and of all its words with this one zero */
++    float card[2][4];           /* x, y, w, h */
++    float button[4][2], button_r;
++    float tint[2][3];           /* red, green, blue, 0..255 */
++    float dot[2];               /* step of the Android icon's dots */
++    float pad[5];
++};
++
++struct pak_sprite {
++    int32_t x, y;               /* scene position */
++    uint32_t w, h;              /* scene size; the pixels are h x w in landscape */
++    uint64_t offset;            /* 64-byte aligned, premultiplied 0xAARRGGBB */
++    uint64_t reserved;
++};
++
++struct pak_star { float x, y, phase, rate; };
++
++struct rect { int x0, y0, x1, y1; };
++
++struct item {
++    uint8_t kind, sprite;
++    float x, y, s, a, p;
++};
++
++#define MAX_ITEMS 112
++#define MAX_DIRTY 96
++
++enum menu_action { MENU_NONE = -1, MENU_MACOS, MENU_ANDROID, MENU_RESET, MENU_SHUTDOWN, MENU_FASTBOOT, MENU_ROTATE };
++enum menu_touch  { TOUCH_STARTING, TOUCH_READY, TOUCH_ABSENT };
++
++struct menu {
++    /* pictures */
++    const struct pak_header *pak;
++    const struct pak_sprite *sprites;
++    const struct pak_star *stars;
++    uint32_t *base, *work, *glass, *edge;
++    struct item now[MAX_ITEMS], shown[MAX_ITEMS];
++    int now_count, shown_count, all_dirty;
++    struct rect dirty[MAX_DIRTY];
++    int dirty_count;
++    float base_glow[2];
++    /* state */
++    float time, age, count, timeout, idle, idle_limit;
++    float select[2], press[2], hold[3], shift[2], fade;
++    float go_age;
++    int selected, target, running, present, touch;
++    int down, down_card, down_button;
++    enum menu_action go;
++};
++
++/* What menu_init() needs besides the file: base, work, glass (PANEL_PIXELS words each) and the countdown edge's map. */
++#define MENU_SCRATCH_BYTES (PANEL_PIXELS * 4u * 3u + (8u << 20))
++
++int  pak_check(const void *pak, uint64_t bytes);    /* 0, or the number of the check that failed */
++/* present: bit 0 macOS, bit 1 Android. target: the card the countdown starts. */
++void menu_init(struct menu *m, const void *pak, void *scratch, int present, int target, float timeout, float idle_limit);
++/* The other layout: keeps what the user chose. */
++void menu_relayout(struct menu *m, const void *pak);
++/* A contact's panel position; down stays 1 while it rests. */
++void menu_pointer(struct menu *m, int down, int x, int y);
++void menu_key(struct menu *m, int step);            /* -1, 1, or 0 to confirm */
++void menu_step(struct menu *m, float dt);
++/* Draws what changed. Returns the pixels it wrote. */
++uint64_t menu_draw(struct menu *m, uint32_t *panel);
++/* The chosen action once its animation has played, else MENU_NONE. */
++enum menu_action menu_done(const struct menu *m);
++
++/* The progress bar that keeps moving while the system loads: small enough to run from a timer without any of the above. */
++struct tail { uint32_t row[2][640]; struct rect at; int landscape, length, thick; float time; };
++int  menu_tail_init(struct tail *t, const struct menu *m);
++void menu_tail_draw(struct tail *t, uint32_t *panel, float dt);
++#endif
+diff --git a/y700_menu/stage.py b/y700_menu/stage.py
+new file mode 100755
+index 0000000000000000000000000000000000000000..b5a3babeee1645508fa67a1a9a532d59f9bb28bc
+--- /dev/null
++++ b/y700_menu/stage.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""stage.py TREE: adds the touch menu to a UEFI tree that build_y700_boot.sh's steps staged. Only UniXNU.efi changes: the menu
++code that goes with boot_b stays as it is, and its text menu is what runs when the touch menu cannot."""
++import shutil
++import sys
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++FILES = ('Nt36523.h', 'TouchSpiTiming.h', 'TouchSpiTlmm.h', 'Y700Menu.c', 'Y700Menu.h', 'Y700MenuLib.inf', 'scene.c', 'scene.h')
++EDITS = (
++    ('package/UniXNUPkg/Library/UniXNULib/Menu.c', '#include "PickerLogic.h"\n', '#include "PickerLogic.h"\n#include "../Y700MenuLib/Y700Menu.h"\n'),
++    ('package/UniXNUPkg/Library/UniXNULib/Menu.c', '  return MenuRunInternal (Ui, Config, Mode, FALSE);\n',
++     '  UINTN  Chosen;\n\n  if (Y700TouchMenuRun (Ui, Config, Mode, &Chosen)) {\n    return Chosen;\n  }\n\n'
++     '  return MenuRunInternal (Ui, Config, Mode, FALSE);\n'),
++    ('package/UniXNUPkg/Library/UniXNULib/ErhaiBootBridge.c', 'STATIC VOID MenuCheckpoint(', 'VOID MenuCheckpoint('),
++    ('package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf', '  UefiRuntimeServicesTableLib\n', '  UefiRuntimeServicesTableLib\n  Y700MenuLib\n'),
++    ('Platforms/OnePlus/erhaiPkg/erhai.dsc', '  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf\n',
++     '  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf\n  Y700MenuLib|UniXNUPkg/Library/Y700MenuLib/Y700MenuLib.inf\n'),
++)
++
++
++def main():
++    tree = Path(sys.argv[1])
++    folder = tree / 'package/UniXNUPkg/Library/Y700MenuLib'
++    folder.mkdir(exist_ok=True)
++    for name in FILES:
++        new = (HERE / name).read_bytes()
++        if not (folder / name).is_file() or (folder / name).read_bytes() != new:
++            (folder / name).write_bytes(new)
++    for name, old, new in EDITS:
++        path = tree / name
++        text = path.read_text()
++        if new in text and (old in new or old not in text):
++            continue
++        if text.count(old) != 1:
++            sys.exit(f'{name}: expected once: {old.strip()!r}')
++        path.write_text(text.replace(old, new))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/y700_menu/test_scene.c b/y700_menu/test_scene.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..ebe4d33e87f4a777f4fdf629dc05955ec42d5851
+--- /dev/null
++++ b/y700_menu/test_scene.c
+@@ -0,0 +1,224 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// test_scene PAK OTHER_PAK FOLDER: plays the menu on the host. After every frame the panel must equal the same moment drawn whole.
++#include "scene.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++static uint32_t *panel, *whole_panel, *whole_work, *whole_base;
++static struct menu m;
++static int failures, compare = 1;
++static double busy_ms, worst_ms;
++static uint64_t frames, wrote;
++static const char *folder;
++
++static void check(int ok, const char *what)
++{
++    printf("%s %s\n", ok ? "PASS" : "FAIL", what);
++    failures += !ok;
++}
++
++static void *load(const char *path, uint64_t *size)
++{
++    FILE *f = fopen(path, "rb");
++    if (!f) exit(2);
++    fseek(f, 0, SEEK_END);
++    *size = (uint64_t)ftell(f);
++    rewind(f);
++    void *p = aligned_alloc(64, (*size + 63) & ~63ull);
++    if (fread(p, 1, *size, f) != *size) exit(2);
++    fclose(f);
++    return p;
++}
++
++static void save(const char *name)
++{
++    char path[512];
++    const int land = (int)m.pak->landscape, w = land ? PANEL_H : PANEL_W, h = land ? PANEL_W : PANEL_H;
++    snprintf(path, sizeof path, "%s/%s.ppm", folder, name);
++    FILE *f = fopen(path, "wb");
++    fprintf(f, "P6 %d %d 255\n", w, h);
++    unsigned char *row = malloc((size_t)w * 3);
++    for (int y = 0; y < h; ++y) {
++        for (int x = 0; x < w; ++x) {
++            const uint32_t p = land ? panel[(uint64_t)x * PANEL_W + (unsigned)(PANEL_W - 1 - y)] : panel[(uint64_t)y * PANEL_W + (unsigned)x];
++            row[3 * x] = (unsigned char)(p >> 16);
++            row[3 * x + 1] = (unsigned char)(p >> 8);
++            row[3 * x + 2] = (unsigned char)p;
++        }
++        fwrite(row, 3, (size_t)w, f);
++    }
++    free(row);
++    fclose(f);
++}
++
++static void frame(float dt)
++{
++    struct timespec a, b;
++    menu_step(&m, dt);
++    clock_gettime(CLOCK_MONOTONIC, &a);
++    wrote += menu_draw(&m, panel);
++    clock_gettime(CLOCK_MONOTONIC, &b);
++    const double ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
++    busy_ms += ms;
++    if (ms > worst_ms) worst_ms = ms;
++    ++frames;
++    if (!compare) return;
++    static struct menu copy;
++    copy = m;
++    copy.work = whole_work;
++    copy.base = whole_base;
++    memcpy(whole_base, m.base, PANEL_PIXELS * 4);
++    copy.all_dirty = 1;
++    menu_draw(&copy, whole_panel);
++    uint64_t wrong = 0, first = 0;
++    for (uint64_t n = 0; n < PANEL_PIXELS; ++n)
++        if ((panel[n] ^ whole_panel[n]) & 0xffffff && !wrong++) first = n;
++    if (wrong) {
++        static int said;
++        if (said++ < 8) printf("  age %.3f go %d %.3f: %llu pixels differ, first at %llu,%llu %06x %06x\n", m.age, m.go, m.go_age, (unsigned long long)wrong,
++                               (unsigned long long)(first % PANEL_W), (unsigned long long)(first / PANEL_W), panel[first] & 0xffffff, whole_panel[first] & 0xffffff);
++        ++failures;
++    }
++}
++
++static void run(float seconds, float dt) { for (float t = 0; t < seconds - dt / 2; t += dt) frame(dt); }
++static void report(const char *what)
++{
++    printf("  %-26s %4llu frames, %.2f ms each, worst %.2f, %.2f Mpixel each\n", what, (unsigned long long)frames, busy_ms / (double)frames, worst_ms,
++           (double)wrote / (double)frames / 1e6);
++    busy_ms = worst_ms = 0;
++    frames = wrote = 0;
++}
++
++/* A scene point as the panel reports it. */
++static void point(int down, float x, float y)
++{
++    if (m.pak->landscape) menu_pointer(&m, down, PANEL_W - 1 - (int)y, (int)x);
++    else menu_pointer(&m, down, (int)x, (int)y);
++}
++
++static void on_card(int down, int c) { const float *r = m.pak->card[c]; point(down, r[0] + r[2] / 2, r[1] + r[3] / 2); }
++static void on_button(int down, int b) { point(down, m.pak->button[b][0], m.pak->button[b][1]); }
++
++int main(int argc, char **argv)
++{
++    if (argc != 4) return 2;
++    uint64_t size[2];
++    void *pak[2] = {load(argv[1], &size[0]), load(argv[2], &size[1])}, *scratch = aligned_alloc(64, (MENU_SCRATCH_BYTES + 63) & ~63ull);
++    folder = argv[3];
++    panel = calloc(PANEL_PIXELS, 4);
++    whole_panel = calloc(PANEL_PIXELS, 4);
++    whole_work = calloc(PANEL_PIXELS, 4);
++    whole_base = calloc(PANEL_PIXELS, 4);
++
++    check(!pak_check(pak[0], size[0]) && !pak_check(pak[1], size[1]), "both files are accepted");
++    int refused = 0;
++    uint8_t *raw = pak[0];
++    const uint64_t at[] = {0, 8, 12, 24, 40, 48, 60, 180, 1000, size[0] / 2, size[0] - 1};
++    for (unsigned n = 0; n < sizeof at / sizeof *at; ++n) {
++        raw[at[n]] ^= 0x10;
++        refused += pak_check(raw, size[0]) != 0;
++        raw[at[n]] ^= 0x10;
++    }
++    check(refused == 11 && pak_check(raw, size[0] - 8) && pak_check(raw, 64) && !pak_check(raw, size[0]), "a changed or shortened file is refused");
++
++    for (int l = 0; l < 2; ++l) {
++        const char *side = l ? "port" : "land";
++        char name[64];
++        printf("%s\n", side);
++        menu_init(&m, pak[l], scratch, 3, MENU_ANDROID, 10, 15);
++        run(0.30f, 1 / 60.0f);
++        snprintf(name, sizeof name, "%s-1-enter", side), save(name);
++        run(1.0f, 1 / 60.0f);
++        report("entrance");
++        m.touch = TOUCH_READY;
++        run(2.0f, 1 / 60.0f);
++        report("counting down");
++        snprintf(name, sizeof name, "%s-2-menu", side), save(name);
++        on_card(1, 0);
++        run(0.5f, 1 / 60.0f);
++        report("finger on macOS");
++        check(!m.running && m.selected == 0 && m.down_card == 0, "a touch stops the countdown and selects");
++        snprintf(name, sizeof name, "%s-3-press", side), save(name);
++        point(1, 20, 20);
++        frame(1 / 60.0f);
++        point(0, 20, 20);
++        run(0.3f, 1 / 60.0f);
++        check(m.go == MENU_NONE, "moving off before lifting cancels");
++        report("selection");
++        on_button(1, 0);
++        run(0.6f, 1 / 60.0f);
++        snprintf(name, sizeof name, "%s-4-hold", side), save(name);
++        on_button(0, 0);
++        run(0.5f, 1 / 60.0f);
++        check(m.go == MENU_NONE, "a short press on restart does nothing");
++        report("button");
++        on_card(1, 0);
++        run(0.05f, 1 / 60.0f);
++        on_card(0, 0);
++        run(0.35f, 1 / 60.0f);
++        snprintf(name, sizeof name, "%s-5-open", side), save(name);
++        check(m.go == MENU_MACOS && menu_done(&m) == MENU_NONE, "lifting on macOS starts it");
++        run(0.75f, 1 / 60.0f);
++        report("opening");
++        check(menu_done(&m) == MENU_MACOS, "and it is done after the animation");
++        snprintf(name, sizeof name, "%s-6-start", side), save(name);
++        static struct tail tail;
++        check(menu_tail_init(&tail, &m), "the bar fits its row");
++        for (int n = 0; n < 40; ++n) menu_tail_draw(&tail, panel, 1 / 60.0f);
++        snprintf(name, sizeof name, "%s-7-bar", side), save(name);
++
++        menu_init(&m, pak[l], scratch, 3, MENU_ANDROID, 10, 15);
++        m.touch = TOUCH_ABSENT;
++        compare = 0;
++        run(12.5f, 1 / 30.0f);
++        compare = 1;
++        check(menu_done(&m) == MENU_ANDROID, "the countdown starts Android");
++        snprintf(name, sizeof name, "%s-8-android", side), save(name);
++
++        menu_init(&m, pak[l], scratch, 3, MENU_ANDROID, 10, 15);
++        run(1.5f, 1 / 30.0f);
++        for (int n = 0; n < 3; ++n) menu_key(&m, 1);
++        run(0.3f, 1 / 30.0f);
++        check(m.selected == MENU_FASTBOOT && m.go == MENU_NONE, "the keys reach the buttons");
++        snprintf(name, sizeof name, "%s-9-keys", side), save(name);
++        menu_key(&m, 0);
++        run(1.0f, 1 / 30.0f);
++        check(menu_done(&m) == MENU_FASTBOOT, "and power confirms");
++        snprintf(name, sizeof name, "%s-10-bye", side), save(name);
++
++        menu_init(&m, pak[l], scratch, 3, MENU_ANDROID, 10, 15);
++        run(1.5f, 1 / 30.0f);
++        m.touch = TOUCH_READY;
++        on_button(1, 1);
++        run(1.05f, 1 / 30.0f);
++        check(m.go == MENU_SHUTDOWN, "holding shut down for a second starts it");
++        menu_init(&m, pak[l], scratch, 3, MENU_ANDROID, 10, 15);
++        compare = 0;
++        run(3, 1 / 30.0f);
++        point(1, 20, 20);
++        point(0, 20, 20);
++        check(!m.running, "a touch anywhere stops the countdown");
++        run(15.2f, 1 / 30.0f);
++        check(m.running && m.count > 9, "left alone, it counts again");
++        compare = 1;
++        on_button(1, 3);
++        frame(1 / 30.0f);
++        on_button(0, 3);
++        check(menu_done(&m) == MENU_ROTATE, "rotate");
++        menu_relayout(&m, pak[!l]);
++        run(1.2f, 1 / 30.0f);
++        check(m.pak == pak[!l] && !m.running && m.go == MENU_NONE, "the other layout keeps waiting");
++
++        menu_init(&m, pak[l], scratch, 1, MENU_MACOS, 10, 15);
++        run(2.0f, 1 / 30.0f);
++        snprintf(name, sizeof name, "%s-11-single", side), save(name);
++        menu_key(&m, 1);
++        check(m.selected == 2, "a missing system is skipped");
++        busy_ms = worst_ms = 0, frames = wrote = 0;
++    }
++    printf("%s: %d failures\n", failures ? "FAIL" : "PASS", failures);
++    return failures != 0;
++}
+diff --git a/y700_menu/test_touch.c b/y700_menu/test_touch.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..f68e8e217d14a46d577ac76dc540f784280059e1
+--- /dev/null
++++ b/y700_menu/test_touch.c
+@@ -0,0 +1,173 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// test_touch FIRMWARE: Nt36523.h against a model of the controller that takes the bus one clock edge at a time.
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++struct touch_spi;
++static uint64_t now_us;
++static inline uint64_t touch_now_us(void) { return now_us; }
++#include "TouchSpiTiming.h"
++#include "Nt36523.h"
++
++struct touch_spi { int unused; };
++static uint8_t memory[1 << 22];
++static int cs = 1, clk, mosi, bits, count, out_bit;
++static uint8_t in, out;
++static uint32_t page, address;
++static int reading, selected, trim_page, trim_read;
++static unsigned violations, resets, bytes_written;
++static enum { NORMAL, WRONG_CHIP, STUCK_COPY, NO_BOOT, BAD_INFO, CASCADE } fault;
++
++static void wrote(uint32_t at, uint8_t v)
++{
++    memory[at] = v;
++    ++bytes_written;
++    if (at == NVT_BOOTLOADER && v == 0x69) ++resets;
++    if (at == 0x1fb50d && v == 1) {                 /* boot: the CRC engine compares what was announced with what came */
++        uint32_t size = nvt_u32(memory + 0x1fcc34) & 0xffffff, crc0 = nvt_u32(memory + 0x1fcc38), crc1 = nvt_u32(memory + 0x1fcc48);
++        const int ok = size == 0x1fc2b && crc0 == 0xc9bbe411 && crc1 == 0x47059e2f;
++        memory[NVT_RESET_STATE] = fault == NO_BOOT || !ok ? 0 : 0xa3;
++        memory[NVT_FIRMWARE_INFO] = 0x21;
++        memory[NVT_FIRMWARE_INFO + 1] = fault == BAD_INFO ? 0x21 : 255 - 0x21;
++        memory[NVT_FIRMWARE_INFO + 12] = 0xf1;
++    }
++    if (at == 0x1158c0 + 0x1ff && fault != STUCK_COPY) memory[NVT_AUTO_COPY] = 0;
++}
++
++static void byte_done(void)
++{
++    static uint8_t first;
++    if (count == 0) {
++        first = in;
++        trim_read = trim_page && in == 0x04;
++        selected = in == 0xff;
++        reading = !selected && !(in & 0x80);
++        address = page | (in & 0x7f);
++    } else if (selected) {
++        if (count == 1) page = (uint32_t)in << 15;
++        if (count == 2) page |= (uint32_t)in << 7, trim_page = page == (0x1fb104 & ~0x7fu);
++    } else if (!reading) {
++        wrote(address++, in);
++    }
++    ++count;
++    static const uint8_t id[6] = {0x15, 0x0e, 0x0b, 0x23, 0x65, 0x03};
++    if (trim_read) out = count >= 2 && count < 8 ? (uint8_t)(id[count - 2] ^ (fault == WRONG_CHIP && count == 5)) : 0;
++    else out = reading && count >= 2 ? memory[address++] : 0;
++    (void)first;
++}
++
++static inline void touch_spi_set(struct touch_spi *s, enum touch_spi_pin pin, int high)
++{
++    (void)s;
++    if (pin == TOUCH_SPI_CS) {
++        if (high != cs) {
++            if (clk || (!cs && bits)) ++violations;     /* a transfer ends on a whole byte with the clock low */
++            bits = count = 0;
++            in = out = 0;
++        }
++        cs = high;
++    } else if (pin == TOUCH_SPI_MOSI) {
++        if (clk && !cs) ++violations;
++        mosi = high;
++    } else if (pin == TOUCH_SPI_CLK && high != clk) {
++        clk = high;
++        if (cs) ++violations;
++        if (high) {
++            in = (uint8_t)(in << 1 | mosi);
++            out_bit = out >> (7 - bits) & 1;
++        } else if (++bits == 8) {
++            bits = 0;
++            byte_done();
++        }
++    }
++}
++static inline uint32_t touch_spi_get(struct touch_spi *s, enum touch_spi_pin pin)
++{
++    (void)s;
++    return pin == TOUCH_SPI_MISO ? (uint32_t)out_bit : pin == TOUCH_SPI_MOSI ? (uint32_t)mosi : pin == TOUCH_SPI_CLK ? (uint32_t)clk : (uint32_t)cs;
++}
++static inline void touch_spi_barrier(struct touch_spi *s) { (void)s; }
++static inline void touch_spi_pace(struct touch_spi *s) { (void)s; }
++static inline void touch_spi_pace_queued(struct touch_spi *s) { (void)s; }
++static inline void touch_spi_pace_loaded(struct touch_spi *s, uint32_t v) { (void)s, (void)v; }
++static inline void touch_delay_us(unsigned us) { now_us += us; }
++static inline void touch_sleep_ms(unsigned ms) { now_us += ms * 1000u; }
++
++static int failures;
++static void check(int ok, const char *what) { printf("%s %s\n", ok ? "PASS" : "FAIL", what); failures += !ok; }
++
++static struct nvt t;
++static struct touch_spi spi;
++static unsigned steps;
++static enum nvt_state start(const uint8_t *image, int f)
++{
++    memset(memory, 0, sizeof memory);
++    memory[0x1fb12c] = f == CASCADE;
++    fault = f;
++    page = 0, trim_page = 0, steps = 0;
++    if (!nvt_begin(&t, &spi, image, NVT_IMAGE_BYTES)) return NVT_FAILED;
++    while (nvt_step(&t) < NVT_READY && ++steps < 20000) now_us += 300;
++    return t.state;
++}
++
++static void contact(uint8_t *r, int slot, int id, int status, int x, int y)
++{
++    uint8_t *p = r + 6 * slot;
++    p[0] = (uint8_t)(id << 3 | status);
++    p[1] = (uint8_t)(x * 10 >> 8), p[2] = (uint8_t)(x * 10), p[3] = (uint8_t)(y * 10 >> 8), p[4] = (uint8_t)(y * 10);
++}
++static void sum(uint8_t *r) { uint8_t s = 0; for (int n = 0; n < 64; ++n) s = (uint8_t)(s + r[n]); r[64] = (uint8_t)-s; }
++
++int main(int argc, char **argv)
++{
++    static uint8_t image[NVT_IMAGE_BYTES];
++    FILE *f = argc == 2 ? fopen(argv[1], "rb") : 0;
++    if (!f || fread(image, 1, sizeof image, f) != sizeof image) return 2;
++    const uint64_t begun = now_us;
++    check(start(image, NORMAL) == NVT_READY && t.wide, "the controller starts");
++    check(now_us - begun >= NVT_SETTLE_US && steps > 240, "in small steps after the settling time");
++    check(!memcmp(memory, image + 0x250, 0x1fc2c), "the code arrived");
++    check(!memcmp(memory + 0x100000, image + 0x22000, 0x158c0), "the data arrived");
++    check(!memcmp(memory + 0x1158c0, image, 0x200), "the header's copies arrived");
++    check(!violations && resets == 2, "the bus rules held");
++    for (int n = WRONG_CHIP; n <= CASCADE; ++n) {
++        static const char *const step[] = {0, "trim", "copy", "boot", "info", "cascade"};
++        char what[64];
++        snprintf(what, sizeof what, "failure is noticed: %s", step[n]);
++        check(start(image, n) == NVT_FAILED && !strcmp(t.failed, step[n]), what);
++    }
++    image[30] ^= 1;
++    check(start(image, NORMAL) == NVT_FAILED, "a wrong checksum does not start");
++    image[30] ^= 1;
++    image[8] ^= 0x10;
++    image[2] ^= 0x40;
++    check(!nvt_begin(&t, &spi, image, NVT_IMAGE_BYTES), "another layout is refused");
++    image[2] ^= 0x40;
++    image[8] ^= 0x10;
++    check(!nvt_begin(&t, &spi, image, NVT_IMAGE_BYTES - 1), "a short image is refused");
++
++    start(image, NORMAL);
++    uint8_t *r = memory + NVT_REPORT;
++    int down = -1, x = -1, y = -1;
++    memset(r, 0, 65);
++    contact(r, 2, 3, 1, 1903, 3039);
++    contact(r, 0, 5, 2, 7, 9);
++    sum(r);
++    check(nvt_report(&t, 1904, 3040, &down, &x, &y) == 1 && down && x == 1903 && y == 3039, "the lowest contact's place is read");
++    contact(r, 0, 1, 2, 1904, 10);
++    sum(r);
++    check(nvt_report(&t, 1904, 3040, &down, &x, &y) == 1 && x == 1903 && y == 3039, "a place off the panel is left out");
++    r[64]++;
++    down = 7;
++    check(nvt_report(&t, 1904, 3040, &down, &x, &y) == 0 && down == 7, "a damaged report changes nothing");
++    memset(r, 0, 65);
++    check(nvt_report(&t, 1904, 3040, &down, &x, &y) == 1 && !down, "lifting is read");
++    memset(r, 0x77, 65);
++    int last = 0;
++    for (int n = 0; n < 4; ++n) last = nvt_report(&t, 1904, 3040, &down, &x, &y);
++    check(last == -1, "a firmware that stopped is noticed");
++    printf("%s: %d failures\n", failures ? "FAIL" : "PASS", failures);
++    return failures != 0;
++}
+diff --git a/y700_menu/uefi-test/Test.c b/y700_menu/uefi-test/Test.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ee654a7d2568c62760de0b6fac90dc1f9660aa3
+--- /dev/null
++++ b/y700_menu/uefi-test/Test.c
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Runs the touch menu's library under any UEFI firmware (run.sh: QEMU): the panel and the touch pins are memory, the rest is real.
++#include "../../Library/UniXNULib/Internal.h"
++#include "../../Library/Y700MenuLib/Y700Menu.h"
++
++#define PIXELS (1904U * 3040U)
++UINT8 *gY700TestPins;
++STATIC UINTN mKicks;
++
++VOID MenuCheckpoint(CONST CHAR8 *Message)
++{
++    CHAR16 Line[200];
++    UnicodeSPrint(Line, sizeof(Line), L"%a\r", Message);
++    gST->ConOut->OutputString(gST->ConOut, Line);
++}
++STATIC VOID Say(CONST CHAR8 *Format, ...)
++{
++    CHAR8 Line[200];
++    VA_LIST Args;
++    VA_START(Args, Format);
++    AsciiVSPrint(Line, sizeof(Line), Format, Args);
++    VA_END(Args);
++    MenuCheckpoint(Line);
++}
++VOID ErhaiMenuWatchdogKick(VOID) { ++mKicks; }
++EFI_HANDLE ErhaiFindPartitionByName(CONST CHAR8 *Name) { return NULL; }
++BOOLEAN ErhaiSelectAutoTarget(CONST UNIXNU_CONFIG *Config, UINTN *Out) { *Out = Config->DefaultIndex; return TRUE; }
++
++STATIC UINTN FreePagesNow(VOID)
++{
++    UINTN Size = 0, Key, Each, Total = 0;
++    UINT32 Version;
++    gBS->GetMemoryMap(&Size, NULL, &Key, &Each, &Version);
++    Size += 16 * Each;
++    UINT8 *Map = NULL;
++    if (EFI_ERROR(gBS->AllocatePool(EfiLoaderData, Size, (VOID **)&Map))) return 0;
++    if (!EFI_ERROR(gBS->GetMemoryMap(&Size, (VOID *)Map, &Key, &Each, &Version)))
++        for (UINTN At = 0; At < Size; At += Each)
++            if (((EFI_MEMORY_DESCRIPTOR *)(Map + At))->Type == EfiConventionalMemory) Total += ((EFI_MEMORY_DESCRIPTOR *)(Map + At))->NumberOfPages;
++    gBS->FreePool(Map);
++    return Total;
++}
++
++STATIC VOID Save(EFI_HANDLE Volume, CONST CHAR16 *Name, VOID *Data, UINTN Size)
++{
++    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs;
++    EFI_FILE_PROTOCOL *Root, *File;
++    if (!EFI_ERROR(gBS->HandleProtocol(Volume, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs)) && !EFI_ERROR(Fs->OpenVolume(Fs, &Root))) {
++        if (!EFI_ERROR(Root->Open(Root, &File, (CHAR16 *)Name, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0))) {
++            File->Write(File, &Size, Data);
++            File->Close(File);
++        }
++        Root->Close(Root);
++    }
++}
++
++EFI_STATUS EFIAPI TestEntry(EFI_HANDLE Image, EFI_SYSTEM_TABLE *Table)
++{
++    STATIC UNIXNU_CONFIG Config;
++    STATIC UNIXNU_UI Ui;
++    STATIC UNIXNU_ENTRY Entries[5] = {
++        { .Id = "macos", .Title = L"macOS" }, { .Id = "android", .Title = L"Android" }, { .Id = "reset", .Title = L"Restart" },
++        { .Id = "shutdown", .Title = L"Power off" }, { .Id = "fastboot", .Title = L"Fastboot" }
++    };
++    STATIC EFI_GRAPHICS_OUTPUT_MODE_INFORMATION Info = { 0, 1904, 3040, PixelBlueGreenRedReserved8BitPerColor, { 0 }, 1904 };
++    STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE Mode = { 1, 0, &Info, sizeof(Info) };
++    STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL Gop = { .Mode = &Mode };
++    EFI_LOADED_IMAGE_PROTOCOL *Loaded;
++    EFI_PHYSICAL_ADDRESS Panel = 0, Pins = 0;
++    UINTN Index = 99;
++
++    gBS->SetWatchdogTimer(0, 0, 0, NULL);
++    gBS->HandleProtocol(Image, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded);
++    gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, EFI_SIZE_TO_PAGES(PIXELS * 4), &Panel);
++    gBS->AllocatePages(AllocateAnyPages, EfiLoaderData, 256, &Pins);
++    ZeroMem((VOID *)(UINTN)Pins, 256 * 4096);
++    gY700TestPins        = (UINT8 *)(UINTN)Pins;
++    Mode.FrameBufferBase = Panel;
++    Mode.FrameBufferSize = PIXELS * 4;
++    Ui.Mode              = UniXNUUiGraphics;
++    Ui.Gop               = &Gop;
++    Config.Volume        = Loaded->DeviceHandle;
++    Config.Entries       = Entries;
++    Config.EntryCount    = 5;
++    Config.FallbackTimeout = 15;
++
++    Say("TEST failed start -> %d\n", Y700TouchMenuRun(&Ui, &Config, UniXNUMenuAfterFailure, &Index));
++    Say("TEST no countdown -> %d\n", Y700TouchMenuRun(&Ui, &Config, UniXNUMenuDefault, &Index));
++    Config.Timeout = 3;
++    AsciiStrCpyS(Config.Error, sizeof(Config.Error), "x");
++    Say("TEST config error -> %d\n", Y700TouchMenuRun(&Ui, &Config, UniXNUMenuDefault, &Index));
++    Config.Error[0] = 0;
++    Entries[4].Id = "tools";
++    Say("TEST unknown entry -> %d\n", Y700TouchMenuRun(&Ui, &Config, UniXNUMenuDefault, &Index));
++    Entries[4].Id = "fastboot";
++    UINTN Free = FreePagesNow();
++    Config.Volume = NULL;
++    Say("TEST no volume -> %d\n", Y700TouchMenuRun(&Ui, &Config, UniXNUMenuDefault, &Index));
++    Config.Volume = Loaded->DeviceHandle;
++
++    Config.DefaultIndex = 1;
++    BOOLEAN Ran = Y700TouchMenuRun(&Ui, &Config, UniXNUMenuDefault, &Index);
++    Say("TEST countdown -> %d index %d, watchdog fed %d\n", Ran, (INT32)Index, (INT32)mKicks);
++    Save(Loaded->DeviceHandle, L"\\android.raw", (VOID *)(UINTN)Panel, PIXELS * 4);
++
++    Config.Timeout = 30;
++    Say("TEST keys\n");              // run.sh answers with volume up and power
++    Ran = Y700TouchMenuRun(&Ui, &Config, UniXNUMenuDefault, &Index);
++    Say("TEST keys -> %d index %d\n", Ran, (INT32)Index);
++    UINT32 Before = 0, After = 0;
++    gBS->CalculateCrc32((VOID *)(UINTN)Panel, PIXELS * 4, &Before);
++    gBS->Stall(400000);
++    gBS->CalculateCrc32((VOID *)(UINTN)Panel, PIXELS * 4, &After);
++    Say("TEST bar moves after the menu -> %d\n", Before != After);
++    Save(Loaded->DeviceHandle, L"\\macos.raw", (VOID *)(UINTN)Panel, PIXELS * 4);
++    Y700TouchMenuRun(&Ui, &Config, UniXNUMenuAfterFailure, &Index);
++    gBS->CalculateCrc32((VOID *)(UINTN)Panel, PIXELS * 4, &Before);
++    gBS->Stall(200000);
++    gBS->CalculateCrc32((VOID *)(UINTN)Panel, PIXELS * 4, &After);
++    Say("TEST bar stops when the menu is back -> %d\n", Before == After);
++    UINTN Now = FreePagesNow();
++    Say("TEST pages kept %d\n", (INT32)(Free - Now));
++    Say("TEST end\n");
++    gST->RuntimeServices->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, NULL);
++    return EFI_SUCCESS;
++}
+diff --git a/y700_menu/uefi-test/Y700MenuTest.inf b/y700_menu/uefi-test/Y700MenuTest.inf
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd14b39b4ac6954baa48e6dc5843c6c08047a328
+--- /dev/null
++++ b/y700_menu/uefi-test/Y700MenuTest.inf
+@@ -0,0 +1,27 @@
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++[Defines]
++  INF_VERSION    = 0x00010019
++  BASE_NAME      = Y700MenuTest
++  FILE_GUID      = 6D0B9C0A-0B5E-4F5B-8E7E-0C7E4B1D7A11
++  MODULE_TYPE    = UEFI_APPLICATION
++  VERSION_STRING = 1.0
++  ENTRY_POINT    = TestEntry
++
++[Sources]
++  Test.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  UniXNUPkg/UniXNUPkg.dec
++
++[LibraryClasses]
++  BaseLib
++  BaseMemoryLib
++  PrintLib
++  UefiApplicationEntryPoint
++  UefiBootServicesTableLib
++  Y700MenuLib
++
++[Protocols]
++  gEfiLoadedImageProtocolGuid
++  gEfiSimpleFileSystemProtocolGuid
+diff --git a/y700_menu/uefi-test/run.py b/y700_menu/uefi-test/run.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b07a473b9d5e1a9a51f8d576097feca8593ec432
+--- /dev/null
++++ b/y700_menu/uefi-test/run.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""In y700-qemu:local: /o/Y700MenuTest.efi with the menu's files under QEMU's UEFI; answers its key test over the serial console."""
++import os, subprocess, sys, threading, time
++
++def sh(*a): subprocess.run(a, check=True)
++D = '/tmp/d.img'
++sh('truncate', '-s', '256M', D)
++sh('mkfs.vfat', '-F', '32', D)
++for d in ('EFI', 'EFI/BOOT', 'EFI/UniXNU'):
++    sh('mmd', '-i', D, '::/' + d)
++for src, dst in (('/o/Y700MenuTest-test.efi', 'EFI/BOOT/BOOTAA64.EFI'), ('/out/menu-land.pak', 'EFI/UniXNU/menu-land.pak'),
++                 ('/out/menu-port.pak', 'EFI/UniXNU/menu-port.pak'), ('/fw.bin', 'EFI/UniXNU/touch.bin')):
++    sh('mcopy', '-i', D, src, '::/' + dst)
++q = subprocess.Popen(['qemu-system-aarch64', '-M', 'virt', '-cpu', 'max,pauth=off', '-accel', 'tcg,thread=multi', '-m', '2G', '-nographic', '-net', 'none',
++                      '-bios', '/usr/share/qemu-efi-aarch64/QEMU_EFI.fd', '-drive', f'file={D},format=raw,if=virtio'],
++                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
++threading.Timer(150, q.kill).start()
++text = b''
++def answer():
++    time.sleep(3)
++    for key in (b'\x1b[A', b'\r'):              # up, enter
++        q.stdin.write(key)
++        q.stdin.flush()
++        time.sleep(1.5)
++while True:
++    b = os.read(q.stdout.fileno(), 4096)
++    if not b:
++        break
++    text += b
++    if b'TEST keys\n' in text.replace(b'\r', b'') and not getattr(answer, 'done', 0):
++        answer.done = 1
++        threading.Thread(target=answer).start()
++    if b'TEST end' in text:
++        time.sleep(1)
++        q.terminate()
++        break
++open('/o/qemu.txt', 'wb').write(text)
++for line in text.replace(b'\r', b'').decode(errors='replace').splitlines():
++    if any(w in line for w in ('TEST', 'Menu ', 'xception', 'ASSERT', 'ELR', 'FAR')):
++        print(line, flush=True)
++for n in ('android', 'macos'):
++    subprocess.run(['mcopy', '-n', '-i', D, f'::/{n}.raw', f'/o/{n}.raw'])
++os._exit(0 if b'TEST end' in text else 1)
 diff --git a/y700_metal/check.sh b/y700_metal/check.sh
-index 1bed4c864a2c36d0755e8f9639793351afa38b89..c5f9f282992aefcf5b76b2e2a8b73f482005147a 100755
+index 1bed4c864a2c36d0755e8f9639793351afa38b89..207289bb2f784203c4d394bf8f3ada809ab14093 100755
 --- a/y700_metal/check.sh
 +++ b/y700_metal/check.sh
-@@ -9,6 +9,7 @@ export PYTHONDONTWRITEBYTECODE=1 Y700_UPSTREAM="${Y700_UPSTREAM:-$repo/inputs/up
+@@ -9,10 +9,17 @@ export PYTHONDONTWRITEBYTECODE=1 Y700_UPSTREAM="${Y700_UPSTREAM:-$repo/inputs/up
  temp="$(mktemp -d)"
  trap 'rm -rf -- "$temp"' EXIT
  python3 -Bu verify.py
@@ -1054,6 +4079,46 @@ index 1bed4c864a2c36d0755e8f9639793351afa38b89..c5f9f282992aefcf5b76b2e2a8b73f48
  c++ -std=c++20 -Wall -Wextra -Werror -O2 ../y700_refresh/test_refresh.cpp -o "$temp/regs"
  "$temp/regs"
  c++ -std=c++20 -Wall -Wextra -Werror -I../y700_refresh -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie test_modes.cpp -o "$temp/modes"
+ "$temp/modes"
++# ThreadSanitizer does not start in the emulated x86 build container.
++san=address,undefined; [ "$(uname)" = Darwin ] && san="$san thread"
++for s in $san; do
++  c++ -std=c++20 -Wall -Wextra -Werror -O1 -fsanitize=$s -fno-sanitize-recover=all -pthread ../y700_refresh/test_still.cpp -o "$temp/still"
++  "$temp/still"
++done
+ bash ../analysis_y700/turnipmetal-v015/verify.sh
+ python3 -Bu test_upstream.py
+ (cd candidate && sha256sum --check BOOT.BIN.sha256)
+diff --git a/y700_metal/display.py b/y700_metal/display.py
+index 1772d084b45dbe2125684fe8ba547ba2681e7c2b..ce6646df67fc7e4ff8a15a63f7d19d6cdcb2a616 100644
+--- a/y700_metal/display.py
++++ b/y700_metal/display.py
+@@ -97,7 +97,7 @@ def flip():
+     p.seq(0xb024,'udiv w4,w4,w6','nop')
+     for a in (0xb2f4,0xb370):
+         p.seq(a,f'mov w13, #{pitch}','udiv w12,w11,w13','nop','nop','nop')
+-    p.finish()
++    p.finish({0xff4c:'y700_vsync_unlock'})
+ 
+ def timings():
+     p=Panel(gop/'NativeGopDisplay.o')
+@@ -142,14 +142,14 @@ def display():
+     # Only the survey compares the splash stride here. At 0x1c and 0x5b24
+     # the same immediate belongs to the 0x000c3500 (800000) bandwidth vote.
+     p.imm(13568,pitch,'7c74')
+-    p.finish({0x7004:'y700_enable_flip',0xb84:'y700_dpu_vsync_or_refresh'})
++    p.finish({0x7004:'y700_enable_flip',0xb70:'y700_dpu_flip',0xb84:'y700_dpu_vsync_or_refresh'})
+     b=p.path.read_bytes()
+     assert b.count(b'CSOT XN242\0')==1
+     p.path.write_bytes(b.replace(b'CSOT XN242\0',b'TB322FU'.ljust(11,b'\0')))
+     # Never run the XN242 cold panel sequence on this tablet.
+     p=Panel(d/'DpuSlices.o')
+     p.literal(0x52800074,0x52800014,'6c0')
+-    p.finish()
++    p.finish({pc:'y700_panel_begin' for pc in (0x493c,0xb4d0,0xbf70)})
+     for source,folder,name in [(root/'y700_display/board.cpp',d,'Y700Board.o'),
+                                (refresh/'dpu_refresh.cpp',d,'Y700RefreshDpu.o'),
+                                (here/'gop.cpp',gop,'Y700RefreshGop.o')]:
 diff --git a/y700_metal/dtim.cpp b/y700_metal/dtim.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..7d210a3eb1a59ed299570faefd700cdd58f05dc3
@@ -6846,7 +9911,7 @@ index 0000000000000000000000000000000000000000..eba28ea038852821417b15f6fb964b18
 +            writes, commit = txn.commit()
 +        return StoreUpdate(self.store, first, writes, txn.copies, commit)
 diff --git a/y700_metal/pack.py b/y700_metal/pack.py
-index 71de50995a3906d9e5a88018acc56b0da09840ce..f0c5c967e4e693f34f7aec0034a586e3b8fceaa5 100644
+index 71de50995a3906d9e5a88018acc56b0da09840ce..12244fde4160c622e76524634db75889f710cf44 100644
 --- a/y700_metal/pack.py
 +++ b/y700_metal/pack.py
 @@ -11,6 +11,8 @@ kc=work/'kernelcollection-persistent.bin'
@@ -6876,6 +9941,15 @@ index 71de50995a3906d9e5a88018acc56b0da09840ce..f0c5c967e4e693f34f7aec0034a586e3
      assert len(out)==len(set(x.partition('=')[0] for x in out))
      return out
  def generate(tokens):
+@@ -90,7 +99,7 @@ def pack():
+     diskbytes=struct.unpack_from('<Q',b,offset+16)[0]
+     assert diskbytes==struct.unpack_from('<Q',(vol/'scratch-disk.img').read_bytes(),16)[0]
+     for tag in (b'TurnipMetalDevice',b'Y700BL:',b'Y700Amp:',b'Y700 UCSI: mux',b'Y700DPU:',b'Y700Power: short press',
+-                b'Y700Native: auxiliary',b'Y700Refresh:',b'Y700RefreshDPU:',b'Sm8750DpuSetRefreshHz',
++                b'Y700Native: auxiliary',b'Y700Refresh:',b'Y700RefreshDPU:',b'Y700Still:',b'Sm8750DpuSetRefreshHz',
+                 b'Y700Sdhc:',b'Y700Aks: empty-password',b'ADC1/ADC2 and DEC0/DEC1 active',
+                 b'org.erhai.driver.Sm8750Sensors',b'org.erhai.driver.Sm8750Torch',b'Y700ActiveRefreshHz'):
+         assert tag in b,tag
 @@ -101,7 +110,7 @@ def pack():
      assert sha(out/'BOOT.BIN')==sha(target)
      (out/'BOOT.BIN.sha256').write_text(sha(target)+'  BOOT.BIN\n')
@@ -7194,6 +10268,208 @@ index 0000000000000000000000000000000000000000..4a5a3bcb80d8ee6aa2cbb3f709927c93
 +  for (const char *k : {"ForceKeyFrame", "", "EncoderForceKeyframes", "EncodeRefFrameHeaders"}) assert(y700_force_key_name(k, k));
 +  std::puts("PASS DTIM policy turns and key frame name");
 +}
+diff --git a/y700_metal/test_modes.cpp b/y700_metal/test_modes.cpp
+index b9f06a8c57dd582e03bd6c4fdbaf2c5417d4f9b2..6cb68ecfb5b26a384f7ce1b1b48a414899ba7a58 100644
+--- a/y700_metal/test_modes.cpp
++++ b/y700_metal/test_modes.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ // Host model for the actual v0.15.0 GOP and DPU overlay entry points.
++#include <algorithm>
+ #include <array>
+ #include <cassert>
+ #include <cstdio>
+@@ -13,10 +14,12 @@
+ #define kIOReturnSuccess dpuSuccess
+ #define kIOReturnBadArgument dpuBadArgument
+ #define kIOReturnNotReady dpuNotReady
++#define kIOReturnNoMemory dpuNoMemory
+ #include "../y700_refresh/dpu_refresh.cpp"
+ #undef kIOReturnSuccess
+ #undef kIOReturnBadArgument
+ #undef kIOReturnNotReady
++#undef kIOReturnNoMemory
+ namespace {
+ using namespace y700refresh;
+ struct Timing { uint8_t head[16]; uint64_t id; uint32_t score; uint32_t hz; };
+@@ -27,21 +30,27 @@ int locks, writes, allocated;
+ enum Fault { OK, NoLatch, NoEdge, BrokenRight, MissingInterface, NoService, NoClock, Busy, Blank };
+ Fault fault;
+ uint32_t rd32(uintptr_t addr){return regs[addr];}
++void vsync();
+ void wr32(uintptr_t addr,uint32_t val){
+-    assert(locks==1);
++    const bool avr=addr==kIntf1Pa+kIntfAvrControl || addr==kIntf2Pa+kIntfAvrControl;   // the interrupt's, without the flip lock
++    assert(locks==1 || avr);
+     ++writes;
+     regs[addr]=val;
+-    if (addr==kCtl0Pa+kCtlFlush){
++    if (addr==kCtl0Pa+kCtlFlush && val==1u<<31){   // prepareStill
++        assert(regs[kCtl0Pa+kCtlIntfFlush]==6);
++        if (fault!=NoLatch) regs[addr]=0;
++    } else if (addr==kCtl0Pa+kCtlFlush){
+         assert(regs[kCtl0Pa+kCtlIntfFlush]==6 && regs[kCtl0Pa+kCtlPeriphFlush]==6);
+         if (fault!=NoLatch) regs[addr]=0;
+         if (fault!=NoEdge) ++regs[kIntf1Pa+kIntfFrameCount];
+         if (fault==BrokenRight) regs[kDsi1Pa+kDsiTotal]^=1;
+     }
+ }
++void vsync();
+ extern "C" {
+ void IOLog(const char *, ...){}
+ void IODelay(unsigned){}
+-void IOSleep(unsigned){}
++void IOSleep(unsigned){vsync();}
+ void IOLockLock(void *){assert(locks++==0);}
+ void IOLockUnlock(void *){assert(--locks==0);}
+ uint64_t mach_absolute_time(){return 450;}
+@@ -60,7 +69,7 @@ bool osArraySetObject(void *,const void *p){
+     modes.push_back(*static_cast<const Timing *>(p));return true;
+ }
+ void osObjectRelease(void *obj){
+-    for (auto page:{kDispCcGdscPage,kCtl0Pa,kIntf1Pa,kIntf2Pa,kDsi0Pa,kDsi1Pa})
++    for (auto page:{kDispCcGdscPage,kMdpTopPa,kCtl0Pa,kIntf1Pa,kIntf2Pa,kDsi0Pa,kDsi1Pa})
+         if(reinterpret_cast<uintptr_t>(obj)==page)return;
+     delete static_cast<Timing *>(obj);--allocated;
+ }
+@@ -75,13 +84,42 @@ IOReturn ioServiceCallPlatformFn(void *,const char *name,bool,void *hz,void *,vo
+     assert(y700_dpu_vsync_or_refresh(name,hz,&res));
+     return res;
+ }
+-bool dpuVsyncFunction(const void *,void *,IOReturn *){return false;}
++// v0.15.0's gate, enough of it: the interrupt on for idleFrames frames.
++uint32_t idleLeft, askedFrames, spinUnlocks, panelBegins, flips;
++bool live=true;
++bool dpuVsyncFunction(const void *,void *p,IOReturn *r){
++    auto *q=static_cast<VsyncRequest *>(p);
++    assert(q->size==sizeof(VsyncRequest) && q->version==1);
++    if(q->op==kVsyncActivity && live){
++        askedFrames=q->idleFrames;
++        idleLeft=std::max(idleLeft,q->idleFrames?q->idleFrames:600u);
++        regs[kMdpTopPa+kTopIntrEn]|=kVsyncIntf1;
++    }
++    q->irqLive=live;
++    *r=0;
++    return true;
++}
++bool dpuFlipFunction(const void *,void *,void *,IOReturn *r){
++    assert(!regs[kIntf1Pa+kIntfAvrControl] && !regs[kIntf2Pa+kIntfAvrControl]);
++    ++flips;*r=0;
++    return true;
++}
++void dpuFlipPanelBegin(){assert(!regs[kIntf1Pa+kIntfAvrControl]);live=false;idleLeft=0;regs[kMdpTopPa+kTopIntrEn]=0;++panelBegins;}
++const void *osSymbolWithCStringNoCopy(const char *c){return c;}
++void lck_spin_unlock(void *l){assert(l==&spinUnlocks);++spinUnlocks;}
+ void *dpuFlipTransactionLock(){return &locks;}
+ bool osSymbolIsEqualTo(const void *s,const char *name){return std::strcmp(static_cast<const char *>(s),name)==0;}
+ void *ioDeviceMemoryWithRange(uint64_t p,uint64_t){return reinterpret_cast<void *>(p);}
+ void *ioMemoryDescriptorMap(void *p,uint32_t){return p;}
+ uintptr_t ioMemoryMapGetVirtualAddress(void *p){return reinterpret_cast<uintptr_t>(p);}
+ }
++// A frame starts: KernelHw::handler with the vsync enabled.
++void vsync(){
++    if(!live || !(regs[kMdpTopPa+kTopIntrEn]&kVsyncIntf1))return;
++    if(!idleLeft || !--idleLeft)regs[kMdpTopPa+kTopIntrEn]=0;
++    y700_vsync_unlock(&spinUnlocks);
++}
++void frames(unsigned n){while(n--)vsync();}
+ alignas(16) std::array<unsigned char,16384> object;
+ void *ctx=object.data();
+ void setup(const HardwareMode &a){
+@@ -121,6 +159,87 @@ void expectMode(const HardwareMode &a){
+     assert(y700_get_timing_attributes_gated(ctx,w,false)==1);
+     assert(w[0]==(1ull<<32)/165 && w[2]==(1ull<<32)/60 && w[4]==0 && w[5]==0);
+ }
++uint32_t avr(){assert(regs[kIntf1Pa+kIntfAvrControl]==regs[kIntf2Pa+kIntfAvrControl]);return regs[kIntf1Pa+kIntfAvrControl];}
++bool activity(){
++    VsyncRequest q={56,1,kVsyncActivity,0,nullptr,nullptr,0,0,0,0};
++    IOReturn r=-1;
++    const bool ours=y700_dpu_vsync_or_refresh("Sm8750DpuVsync",&q,&r);
++    assert(q.idleFrames==0);   // the caller's request as it was
++    return ours && !r;
++}
++void flip(){
++    IOReturn r=-1;
++    assert(y700_dpu_flip("Sm8750DpuFlip",nullptr,nullptr,&r) && !r);
++}
++// machdep.y700_still through the entry points of the build.
++void still(){
++    setup(kModes[0]);
++    gStill={};gStillWanted=0;live=true;idleLeft=0;
++    gRegs.currentHz=120;   // the registers above are a new boot's
++    VsyncRequest q={56,1,kVsyncRegister,0,nullptr,nullptr,0,0,0,0};
++    IOReturn r=-1;
++    assert(y700_dpu_vsync_or_refresh("Sm8750DpuVsync",&q,&r) && gVsyncName);
++
++    // Off, the default: v0.15.0's 5 s, and no store to any register.
++    writes=0;
++    assert(activity() && askedFrames==0);
++    frames(2000);flip();y700_panel_begin();live=true;
++    assert(!writes && !gStill.entered && !gStill.holds);
++
++    const uintptr_t vtotal=kIntf1Pa+kIntfAvrVtotal;
++    regs[kDsi0Pa+kDsiVidCfg0]=regs[kDsi1Pa+kDsiVidCfg0]=0x1130;
++    assert(setStill(true)==0 && gStill.ready && regs[vtotal]==13600u*424u && regs[vtotal]==regs[kIntf2Pa+kIntfAvrVtotal]);
++    assert(regs[kDsi0Pa+kDsiVidCfg0]==(0x1130u|1u<<29) && regs[kDsi1Pa+kDsiVidCfg0]==(0x1130u|1u<<29) && !avr());
++    assert(activity() && askedFrames==12);
++    frames(11);assert(!avr());
++    frames(5);assert(avr() && gStill.stretched);
++    flip();assert(!avr() && gStill.left==1 && !gStill.holds);
++    frames(20);assert(avr());
++
++    // 60 Hz has the same long frame, 90 and 165 Hz none, and coming back brings it back.
++    auto mode=[&](unsigned i){assert(!y700_set_digital_out_mode(ctx,kColorID,kModes[i].timingId) && !avr());activity();frames(700);};   // 5 s asked for in 90 or 165 Hz run out first
++    mode(1);assert(gStill.ready && avr() && regs[vtotal]==13600u*424u);
++    mode(2);assert(!gStill.ready && !avr());
++    mode(3);assert(!gStill.ready && !avr());
++    mode(0);assert(gStill.ready && avr());
++    fault=NoLatch;   // a refused change, out of a long frame
++    assert(y700_set_digital_out_mode(ctx,kColorID,kModes[1].timingId)!=0);
++    activity();frames(700);assert(!gStill.ready && !avr());
++    regs[kCtl0Pa+kCtlFlush]=0;fault=OK;
++    mode(0);assert(gStill.ready && avr());
++
++    y700_panel_begin();assert(!avr());   // asleep: refused, and nothing written
++    writes=0;gStill.ready=0;
++    assert(setStill(true)==dpuNotReady && !writes);
++    live=true;
++
++    for(auto &word:{vtotal,uintptr_t(kIntf2Pa+kIntfAvrMode),uintptr_t(kDsi1Pa+kDsiVidCfg0)}){   // a word gone since
++        gStill.ready=0;
++        assert(setStill(true)==0);
++        const auto lost=gStill.lost;
++        regs[word]=word==kIntf2Pa+kIntfAvrMode;
++        activity();frames(700);
++        assert(!avr() && !gStill.ready && gStill.lost==lost+1);
++    }
++    fault=NoLatch;   // the engines do not take the words
++    assert(setStill(true)!=0 && !gStill.ready);
++    regs[kCtl0Pa+kCtlFlush]=0;fault=OK;
++
++    assert(setStill(true)==0);
++    activity();frames(700);assert(avr());
++    assert(setStill(false)==0 && !avr() && !gStillWanted);
++    frames(50);assert(!avr());
++    mode(1);assert(!gStill.ready && !avr());
++
++    assert(setStill(true)==0);   // the interrupt lost in a long frame
++    activity();frames(700);assert(avr());
++    live=false;flip();
++    assert(!avr() && gStill.dead && gStill.forced==1);
++    live=true;
++    assert(setStill(true)!=0 && !gStill.ready);
++    activity();frames(700);assert(!avr() && !gStill.holds);
++    std::puts("PASS still picture: off by default, 12 frames, 120 and 60 Hz only, sleep, lost words, lost interrupt");
++}
+ }
+ int main(){
+     assert(ensureMapped());
+@@ -156,4 +275,5 @@ int main(){
+         }
+     }
+     std::printf("PASS default first, all 16 mode pairs, %u failure cases, no false success\n",failcases);
++    still();
+ }
 diff --git a/y700_metal/test_upstream.py b/y700_metal/test_upstream.py
 index e263d04bfceb3a64a782668d5c9667bf678bae4f..dca88d24576ec141fbc1840d325859b53cf40ee1 100644
 --- a/y700_metal/test_upstream.py
@@ -7513,7 +10789,7 @@ index 0000000000000000000000000000000000000000..8e11cd6fea630942b828efdaab3f3711
 +    command,*rest=sys.argv[1:]
 +    {'copy':copy,'main':swap,'isc':lambda p,o:swap(p,o,True),'check':check}[command](*rest)
 diff --git a/y700_metal/verify.py b/y700_metal/verify.py
-index fe6287036af5efad7a19be4398c075fc49191394..3023f22a13087418ef5a9aa8806f9587e5ecf44c 100644
+index fe6287036af5efad7a19be4398c075fc49191394..2a1a209f902dfeff571d8e5e6f31322e76959e19 100644
 --- a/y700_metal/verify.py
 +++ b/y700_metal/verify.py
 @@ -18,7 +18,8 @@ kernel=b[1040:1040+kc]
@@ -7544,7 +10820,22 @@ index fe6287036af5efad7a19be4398c075fc49191394..3023f22a13087418ef5a9aa8806f9587
      assert tok in args and tok.encode() in b[16:1040]+tree,tok
  assert not args.intersection({'yl=1','ygd=8','ygu=1','sm8750-gpu-cohtest=1'})
  d=work/'native-kexts/Sm8750Dpu'
-@@ -74,6 +75,35 @@ for pc,n in [(0xedc,1904),(0xee8,3040),(0x2cd4,7616),(0x3c44,3),(0x9e0c,1904),(0
+@@ -61,7 +62,13 @@ t=targets(gop/'NativeGopDisplay.o')
+ assert t[0x384c]=='_y700_setup_timings' and t[0x12668]=='_y700_get_timing_attributes_gated'
+ assert t[0x12724]=='_y700_set_digital_out_mode'
+ t=targets(d/'Sm8750Dpu.o')
+-assert t[0xb84]=='_y700_dpu_vsync_or_refresh' and t[0x7004]=='_y700_enable_flip'
++assert t[0xb84]=='_y700_dpu_vsync_or_refresh' and t[0x7004]=='_y700_enable_flip' and t[0xb70]=='_y700_dpu_flip'
++t=targets(d/'DpuFlip.o')
++assert t[0xff4c]=='_y700_vsync_unlock' and list(t.values()).count('_y700_vsync_unlock')==1
++t=targets(d/'DpuSlices.o')
++assert {pc for pc,name in t.items() if name=='_y700_panel_begin'}=={0x493c,0xb4d0,0xbf70}
++assert '__ZN9sm8750dpu14flipPanelBeginEv' not in t.values()
++for tag in (b'\0y700_still\0',b'\0y700_still_state\0'):assert kernel.count(tag)==1,tag
+ g=disasm(gop/'NativeGopDisplay.o')
+ assert '0x3890' in g[0x3850]
+ assert g[0x3838]=='mov x27, x0' and g[0x383c]=='mov x0, x22'
+@@ -74,6 +81,35 @@ for pc,n in [(0xedc,1904),(0xee8,3040),(0x2cd4,7616),(0x3c44,3),(0x9e0c,1904),(0
      assert flip[pc].endswith('#'+hex(n)),(hex(pc),flip[pc])
  for pc in (0x1664,0x16a8,0x1718,0x172c,0x17ac,0x17bc,0xaee8,0xaf00,0xaf28,0xb010,0xb024,0xb05c,0xb2f8,0xb374):
      assert flip[pc].startswith('udiv '),flip[pc]
@@ -7580,6 +10871,720 @@ index fe6287036af5efad7a19be4398c075fc49191394..3023f22a13087418ef5a9aa8806f9587
  print('PASS arm64e timing and flip entry points, both bandwidth votes, geometry and scaler divisors')
  sp.run([core/'prebuilt-host-tools/apfsck',proj/'project.img'],check=True)
  sp.run([sys.executable,root/'analysis_y700/verify_touch.py',out/'BOOT.BIN'],check=True)
+diff --git a/y700_refresh/dpu_refresh.cpp b/y700_refresh/dpu_refresh.cpp
+index c8ec8beccdf7f691abdc059fae1556f1f1684c63..bbe111ad67bd3e5120688e56c85a0436eb004746 100644
+--- a/y700_refresh/dpu_refresh.cpp
++++ b/y700_refresh/dpu_refresh.cpp
+@@ -3,6 +3,7 @@
+ // Compiled freestanding for arm64e with zero C++ virtual calls (all IOKit calls are direct symbols).
+ #include <stdint.h>
+ #include "refresh_table.h"
++#include "still.h"
+ 
+ namespace {
+ 
+@@ -11,12 +12,15 @@ constexpr IOReturn kIOReturnSuccess = 0;
+ constexpr IOReturn kIOReturnBadArgument = static_cast<IOReturn>(0xe00002c2u);
+ constexpr IOReturn kIOReturnNoMemory = static_cast<IOReturn>(0xe00002bdu);
+ constexpr IOReturn kIOReturnNotReady = static_cast<IOReturn>(0xe00002d8u);
++constexpr IOReturn kIOReturnUnsupported = static_cast<IOReturn>(0xe00002c7u);
++constexpr IOReturn kIOReturnIOError = static_cast<IOReturn>(0xe00002cau);
+ 
+ // kIOMapAnywhere (0x00000001) | kIOMapInhibitCache (0x00000400)
+ constexpr uint32_t kMapUncached = 0x401u;
+ 
+ // Physical addresses (DpuHw.h)
+ constexpr uint64_t kDispCcGdscPage = 0x0af09000ull; // MDSS GDSC at +0x000 (0x0af00000 + 0x9000)
++constexpr uint64_t kMdpTopPa = 0x0ae01000ull;       // kMdp
+ constexpr uint64_t kCtl0Pa = 0x0ae16000ull;         // kMdp (0x0ae01000) + kCtlBase (0x15000)
+ constexpr uint64_t kIntf1Pa = 0x0ae36000ull;        // kMdp + 0x34000 + 1*0x1000
+ constexpr uint64_t kIntf2Pa = 0x0ae37000ull;        // kMdp + 0x34000 + 2*0x1000
+@@ -41,9 +45,18 @@ constexpr uint32_t kIntfDispVEnd = 0x024u;
+ constexpr uint32_t kIntfFrameCount = 0x0acu;
+ constexpr uint32_t kIntfLineCount = 0x0b0u;
+ constexpr uint32_t kIntfProgFetch = 0x170u;
++constexpr uint32_t kIntfAvrControl = 0x270u;
++constexpr uint32_t kIntfAvrMode = 0x274u;           // 0: continuous
++constexpr uint32_t kIntfAvrVtotal = 0x27cu;         // pixel clocks of the longest frame
++
++// MDP top
++constexpr uint32_t kTopIntrEn = 0x010u;
++constexpr uint32_t kVsyncIntf1 = 1u << 27;
+ 
+ // DSI 6G offsets (verified against msm_drm.ko dsi_ctrl_hw_cmn_set_video_timing / set_timing_db)
+ constexpr uint32_t kDsiCtrl = 0x004u;
++constexpr uint32_t kDsiVidCfg0 = 0x010u;
++constexpr uint32_t kDsiVidAvr = 1u << 29;           // the host waits for a frame that comes late
+ constexpr uint32_t kDsiActiveH = 0x024u;
+ constexpr uint32_t kDsiActiveV = 0x028u;
+ constexpr uint32_t kDsiTotal = 0x02cu;
+@@ -76,6 +89,13 @@ uintptr_t ioMemoryMapGetVirtualAddress(void *map)
+     __asm__("__ZN11IOMemoryMap17getVirtualAddressEv");
+ void osObjectRelease(void *obj)
+     __asm__("__ZNK8OSObject7releaseEv");
++bool dpuFlipFunction(const void *name, void *request, void *handoff, IOReturn *result)
++    __asm__("__ZN9sm8750dpu12flipFunctionEPK8OSSymbolPvS3_Pi");
++void dpuFlipPanelBegin(void)
++    __asm__("__ZN9sm8750dpu14flipPanelBeginEv");
++const void *osSymbolWithCStringNoCopy(const char *cstr)
++    __asm__("__ZN8OSSymbol17withCStringNoCopyEPKc");
++void lck_spin_unlock(void *lock);
+ }
+ 
+ #ifdef Y700_REFRESH_HOST_TEST
+@@ -110,12 +130,13 @@ uintptr_t mapPage(uint64_t pa) {
+     void *map = ioMemoryDescriptorMap(dm, kMapUncached);
+     osObjectRelease(dm);
+     if (!map) return 0;
+-    // Intentionally keep mapping resident for the boot (6 pages total).
++    // Intentionally keep mapping resident for the boot (7 pages total).
+     return ioMemoryMapGetVirtualAddress(map);
+ }
+ 
+ struct Regs {
+     uintptr_t gdsc;
++    uintptr_t top;
+     uintptr_t ctl0;
+     uintptr_t intf[2];
+     uintptr_t dsi[2];
+@@ -123,17 +144,18 @@ struct Regs {
+     uint32_t currentHz;
+ };
+ 
+-Regs gRegs = {0, 0, {0, 0}, {0, 0}, false, y700refresh::kDefaultRefreshHz};
++Regs gRegs = {0, 0, 0, {0, 0}, {0, 0}, false, y700refresh::kDefaultRefreshHz};
+ 
+ bool ensureMapped() {
+     if (gRegs.mapped) return true;
+     gRegs.gdsc = mapPage(kDispCcGdscPage);
++    gRegs.top = mapPage(kMdpTopPa);
+     gRegs.ctl0 = mapPage(kCtl0Pa);
+     gRegs.intf[0] = mapPage(kIntf1Pa);
+     gRegs.intf[1] = mapPage(kIntf2Pa);
+     gRegs.dsi[0] = mapPage(kDsi0Pa);
+     gRegs.dsi[1] = mapPage(kDsi1Pa);
+-    if (!gRegs.gdsc || !gRegs.ctl0 || !gRegs.intf[0] || !gRegs.intf[1] || !gRegs.dsi[0] || !gRegs.dsi[1]) {
++    if (!gRegs.gdsc || !gRegs.top || !gRegs.ctl0 || !gRegs.intf[0] || !gRegs.intf[1] || !gRegs.dsi[0] || !gRegs.dsi[1]) {
+         IOLog("Y700RefreshDPU: failed to map MMIO pages\n");
+         return false;
+     }
+@@ -152,7 +174,119 @@ bool timingMatches(const y700refresh::HardwareMode &m) {
+     return true;
+ }
+ 
+-IOReturn applyRefreshHz(uint32_t hz) {
++// ------------------------------------------------------------------------------------------------ a still picture (still.h)
++// Sm8750DpuFlipClient.h of v0.15.0.
++struct VsyncRequest {
++    uint32_t size, version, op, idleFrames;
++    void *callback, *context;
++    uint64_t timestampAbs, seq;
++    uint32_t irqLive, active;
++};
++static_assert(sizeof(VsyncRequest) == 56);
++constexpr uint32_t kVsyncVersion = 1u;
++enum : uint32_t { kVsyncRegister = 0, kVsyncActivity = 1, kVsyncQuery = 3 };
++
++y700still::Machine gStill;
++uint32_t gStillWanted = 0;             // machdep.y700_still
++uint32_t gStillFrame = 0;              // INTF_AVR_VTOTAL as prepared
++const void *gVsyncName = nullptr;      // OSSymbol, kept
++
++bool vsyncRequest(uint32_t op, uint32_t frames, VsyncRequest *out) {
++    const void *name = __atomic_load_n(&gVsyncName, __ATOMIC_ACQUIRE);
++    if (!name) return false;
++    *out = {sizeof(VsyncRequest), kVsyncVersion, op, frames, nullptr, nullptr, 0, 0, 0, 0};
++    IOReturn r = kIOReturnNotReady;
++    return dpuVsyncFunction(name, out, &r) && r == kIOReturnSuccess;
++}
++
++struct StillHw {
++    bool vsyncOn() { return rd32(gRegs.top + kTopIntrEn) & kVsyncIntf1; }
++    bool intact() {
++        for (unsigned i = 0; i < 2; ++i)
++            if (rd32(gRegs.intf[i] + kIntfAvrVtotal) != gStillFrame || rd32(gRegs.intf[i] + kIntfAvrMode) != 0u ||
++                !(rd32(gRegs.dsi[i] + kDsiVidCfg0) & kDsiVidAvr)) return false;
++        return true;
++    }
++    void stretch(bool on) {
++        for (unsigned i = 0; i < 2; ++i) wr32(gRegs.intf[i] + kIntfAvrControl, on ? 1u : 0u);
++        dsb();
++    }
++    void keepVsync() {
++        VsyncRequest r;
++        vsyncRequest(kVsyncActivity, y700still::kIdleFrames, &r);
++    }
++    void sleepMs(unsigned ms) { IOSleep(ms); }
++};
++
++bool enginesRun() {
++    if (!(rd32(gRegs.gdsc) & 0x80000000u)) return false;
++    for (unsigned i = 0; i < 2; ++i)
++        if (!(rd32(gRegs.intf[i] + kIntfEn) & 1u) || !(rd32(gRegs.dsi[i] + kDsiCtrl) & 1u)) return false;
++    return true;
++}
++
++bool flushTaken(uint32_t mask) {
++    for (unsigned ms = 0; ms <= y700still::kHoldMs; ++ms) {
++        if (!(rd32(gRegs.ctl0 + kCtlFlush) & mask)) return true;
++        IOSleep(1);
++    }
++    return false;
++}
++
++// Qualcomm sde_hw_intf_avr_setup() and dsi_ctrl_hw_cmn_setup_avr(), as timing::prepareStill(). The caller holds the flip lock, and
++// gStill.ready is 0. Nothing is stretched before a frame's start finds the words in place.
++IOReturn prepareStill(const y700refresh::HardwareMode &m) {
++    if (!enginesRun() || !timingMatches(m) || !flushTaken(~0u)) return kIOReturnNotReady;
++    gStillFrame = y700still::longFrame(m);
++    for (unsigned i = 0; i < 2; ++i)
++        wr32(gRegs.dsi[i] + kDsiVidCfg0, rd32(gRegs.dsi[i] + kDsiVidCfg0) | kDsiVidAvr);
++    for (unsigned i = 0; i < 2; ++i) {
++        wr32(gRegs.intf[i] + kIntfAvrControl, 0u);
++        wr32(gRegs.intf[i] + kIntfAvrMode, 0u);
++        wr32(gRegs.intf[i] + kIntfAvrVtotal, gStillFrame);
++    }
++    dsb();
++    wr32(gRegs.ctl0 + kCtlIntfFlush, kIntf12Mask);
++    dsb();
++    wr32(gRegs.ctl0 + kCtlFlush, 1u << 31);
++    dsb();
++    StillHw hw;
++    const bool ok = flushTaken(1u << 31) && hw.intact();
++    IOLog("Y700Still: %u Hz, long frame %u lines: %s\n", m.hz, y700still::longLines(m), ok ? "ready" : "refused");
++    if (!ok) return kIOReturnIOError;
++    y700still::store(gStill.ready, 1);
++    return kIOReturnSuccess;
++}
++
++// machdep.y700_still. In 90 or 165 Hz it is remembered until the mode allows it.
++IOReturn setStill(bool on) {
++    StillHw hw;
++    if (!on) {
++        y700still::store(gStillWanted, 0);
++        gStill.hold(hw);   // first: an interrupt that still found it ready is over then
++        y700still::store(gStill.ready, 0);
++        gStill.release();
++        return kIOReturnSuccess;
++    }
++    if (y700still::load(gStill.dead)) return kIOReturnUnsupported;
++    VsyncRequest q;   // not with the panel asleep, nor with the vsync interrupt lost
++    if (!vsyncRequest(kVsyncQuery, 0, &q) || !q.irqLive) return kIOReturnNotReady;
++    void *lock = dpuFlipTransactionLock();
++    if (!lock) return kIOReturnNoMemory;
++    IOReturn r = kIOReturnSuccess;
++    IOLockLock(lock);
++    if (!y700still::load(gStill.ready)) {
++        const y700refresh::HardwareMode *m = y700refresh::findByHz(gRegs.currentHz);
++        if (!m || !ensureMapped()) r = kIOReturnNotReady;
++        else if (y700still::usable(*m)) r = prepareStill(*m);
++    }
++    if (r == kIOReturnSuccess) y700still::store(gStillWanted, 1);
++    IOLockUnlock(lock);
++    hw.keepVsync();   // the interrupt's next pause finds it
++    return r;
++}
++
++IOReturn changeRefreshHz(uint32_t hz) {
+     const y700refresh::HardwareMode *m = y700refresh::findByHz(hz);
+     if (!m) {
+         IOLog("Y700RefreshDPU: unsupported refresh %u Hz\n", hz);
+@@ -220,6 +354,8 @@ IOReturn applyRefreshHz(uint32_t hz) {
+         return kIOReturnNotReady;
+     }
+ 
++    y700still::store(gStill.ready, 0);   // the words of the old mode; nothing is stretched here (applyRefreshHz)
++
+     // 3. Program DSI0 & DSI1 double-buffered video timing shadow (matches msm_drm.ko
+     //    dsi_ctrl_async_timing_update -> dsi_ctrl_hw_cmn_set_timing_db(1) + set_video_timing).
+     const uint32_t dsiActV = m->dsiActiveV();
+@@ -295,6 +431,7 @@ IOReturn applyRefreshHz(uint32_t hz) {
+     // After a failed latch the shadow registers alone cannot prove scanout.
+     // The next request must commit a fresh transaction.
+     gRegs.currentHz = applied ? hz : 0;
++    if (applied && y700still::load(gStillWanted) && !y700still::load(gStill.dead) && y700still::usable(*m)) prepareStill(*m);
+ 
+     IOLockUnlock(lock);
+ 
+@@ -303,6 +440,90 @@ IOReturn applyRefreshHz(uint32_t hz) {
+     return applied ? kIOReturnSuccess : kIOReturnNotReady;
+ }
+ 
++IOReturn applyRefreshHz(uint32_t hz) {
++    StillHw hw;
++    gStill.hold(hw);   // it counts lines and waits for one frame
++    const IOReturn r = changeRefreshHz(hz);
++    gStill.release();
++    return r;
++}
++
++#ifndef Y700_REFRESH_HOST_TEST
++extern "C" {
++extern char sysctl__machdep_children[];
++void sysctl_register_oid(void *oid);
++int sysctl_handle_int(void *oid, void *arg1, int arg2, void *req);
++int sysctl_handle_string(void *oid, void *arg1, int arg2, void *req);
++int snprintf(char *buf, unsigned long size, const char *fmt, ...);
++}
++
++extern "C" __attribute__((used)) int y700_still_sysctl(void *oid, void *, int, void *req) {
++    int value = int(y700still::load(gStillWanted));
++    const int was = value;
++    const int err = sysctl_handle_int(oid, &value, 0, req);
++    if (err || value == was) return err;
++    if (value != 0 && value != 1) return 22;   // EINVAL
++    const IOReturn r = setStill(value == 1);
++    IOLog("Y700Still: switched %s: %#x\n", value ? "on" : "off", unsigned(r));
++    return r == kIOReturnSuccess ? 0 : r == kIOReturnNotReady ? 35 : 5;   // EAGAIN, EIO
++}
++
++extern "C" __attribute__((used)) int y700_still_state_sysctl(void *oid, void *, int, void *req) {
++    char out[192];
++    snprintf(out, sizeof(out), "wanted %u ready %u long %u entered %u left %u forced %u lost %u off-until-boot %u hz %u",
++             y700still::load(gStillWanted), y700still::load(gStill.ready), y700still::load(gStill.stretched),
++             y700still::load(gStill.entered), y700still::load(gStill.left), y700still::load(gStill.forced),
++             y700still::load(gStill.lost), y700still::load(gStill.dead), gRegs.currentHz);
++    return sysctl_handle_string(oid, out, int(sizeof(out)), req);
++}
++
++// struct sysctl_oid. The kernel's two signed pointers are signed here with its discriminators, as in DpuFlip.o's own registration
++// (oid_parent: "sysctl_oid.oid_parent" blended with its address, data key A; oid_handler: its type, code key A). The handler's
++// address is taken in assembly: Apple's compiler would sign it a first time, the build host's does not.
++struct SysctlOid {
++    uint64_t parent;
++    void *link;
++    int32_t number;
++    uint32_t kind;
++    void *arg1;
++    int32_t arg2;
++    const char *name;
++    uint64_t handler;
++    const char *fmt, *descr;
++    int32_t version, refcnt;
++};
++static_assert(sizeof(SysctlOid) == 0x50 && __builtin_offsetof(SysctlOid, name) == 0x28 &&
++              __builtin_offsetof(SysctlOid, version) == 0x48);
++
++void registerSysctl(SysctlOid &oid, const char *name, uint32_t kind, uint64_t code, const char *fmt,
++                    const char *descr) {
++    uint64_t parent = reinterpret_cast<uint64_t>(&sysctl__machdep_children[0]);
++    const uint64_t place = (reinterpret_cast<uint64_t>(&oid.parent) & 0x0000ffffffffffffull) | 0xdb49ull << 48;
++    __asm__ volatile("pacda %0, %1" : "+r"(parent) : "r"(place));
++    __asm__ volatile("pacia %0, %1" : "+r"(code) : "r"(0x0e2eull));
++    oid.parent = parent;
++    oid.number = -1;                             // OID_AUTO
++    oid.kind = kind | 0x00c00000u;               // CTLFLAG_LOCKED | CTLFLAG_OID2; without CTLFLAG_ANYBODY only root writes
++    oid.name = name;
++    oid.handler = code;
++    oid.fmt = fmt;
++    oid.descr = descr;
++    oid.version = 1;                             // SYSCTL_OID_VERSION
++    sysctl_register_oid(&oid);
++}
++
++void registerStill() {
++    static SysctlOid set, state;
++    uint64_t write, read;
++    __asm__("adrp %0, _y700_still_sysctl@PAGE\n\tadd %0, %0, _y700_still_sysctl@PAGEOFF" : "=r"(write));
++    __asm__("adrp %0, _y700_still_state_sysctl@PAGE\n\tadd %0, %0, _y700_still_state_sysctl@PAGEOFF" : "=r"(read));
++    registerSysctl(set, "y700_still", 0xc0000002u, write, "I", "a still picture is refreshed 30 times a second (0: off)");
++    registerSysctl(state, "y700_still_state", 0x80000003u, read, "A", "the state and the counts of y700_still");
++}
++#else
++void registerStill() {}
++#endif
++
+ } // namespace
+ 
+ // The caller is Sm8750Dpu::callPlatformFunction in the selected build.
+@@ -312,5 +533,46 @@ extern "C" bool y700_dpu_vsync_or_refresh(const void *name, void *p1, IOReturn *
+         *result = applyRefreshHz(hz);
+         return true;
+     }
+-    return dpuVsyncFunction(name, p1, result);
++    VsyncRequest *r = static_cast<VsyncRequest *>(p1);
++    if (!name || !r || !osSymbolIsEqualTo(name, "Sm8750DpuVsync")) return dpuVsyncFunction(name, p1, result);
++    if (r->op == kVsyncRegister && !__atomic_load_n(&gVsyncName, __ATOMIC_ACQUIRE)) {
++        static uint32_t once = 0;
++        if (!__atomic_exchange_n(&once, 1u, __ATOMIC_ACQ_REL)) {
++            __atomic_store_n(&gVsyncName, osSymbolWithCStringNoCopy("Sm8750DpuVsync"), __ATOMIC_RELEASE);
++            registerStill();
++        }
++    }
++    // The interrupt's pause is what tells a still picture: after 12 frames of nothing, not after the 5 s of v0.15.0.
++    const bool sooner = r->op == kVsyncActivity && r->idleFrames == 0u && y700still::load(gStill.ready);
++    if (sooner) r->idleFrames = y700still::kIdleFrames;
++    const bool ours = dpuVsyncFunction(name, p1, result);
++    if (sooner) r->idleFrames = 0u;
++    return ours;
++}
++
++// Sm8750Dpu::callPlatformFunction asks this first, for every name.
++extern "C" bool y700_dpu_flip(const void *name, void *request, void *handoff, IOReturn *result) {
++    if (!name || !osSymbolIsEqualTo(name, "Sm8750DpuFlip")) return dpuFlipFunction(name, request, handoff, result);
++    StillHw hw;
++    gStill.hold(hw);   // its latch wait takes a frame longer than 10 ms for a lost interrupt
++    const bool ours = dpuFlipFunction(name, request, handoff, result);
++    gStill.release();
++    return ours;
++}
++
++// The panel's sleep, wake and what else DpuSlices.cpp stops the flips for.
++extern "C" void y700_panel_begin(void) {
++    StillHw hw;
++    gStill.hold(hw);
++    dpuFlipPanelBegin();
++    gStill.release();
++}
++
++// The end of KernelHw::handler's vsync, in place of its lck_spin_unlock: primary interrupt context, the lock held.
++extern "C" void y700_vsync_unlock(void *lock) {
++    if (y700still::load(gStill.ready) || y700still::load(gStill.stretched)) {
++        StillHw hw;
++        gStill.frameStarted(hw);
++    }
++    lck_spin_unlock(lock);
+ }
+diff --git a/y700_refresh/still.h b/y700_refresh/still.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f85fbd815bd78c73fd54a8e4d03351eb90a072ba
+--- /dev/null
++++ b/y700_refresh/still.h
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// A still picture at 30 Hz on the TB322FU, after the oneplus port's timing::prepareStill() and Flipper::still() (46097457, efaf434b,
++// 1d74f0fe, 15bc7275). The timing engines' adaptive refresh stretches the front porch of 120 or 60 Hz to 10226 lines, which is the
++// 30 Hz entry of Lenovo's own dfps list (dtiming@2), so the panel needs no command.
++//
++// One rule: with the vsync interrupt on the frames have their usual length, with it off they are long. Only the interrupt of a
++// frame's start changes it. A long frame is never cut short: the panel and the touch controller are one chip, whose firmware scans in
++// the front porch, and its watchdog may reset it when the porch ends early.
++//
++// Portable: dpu_refresh.cpp has the registers, test_still.cpp a model of them. Hw is
++//   bool vsyncOn()          the vsync interrupt is enabled
++//   bool intact()           the engines hold the words prepare() wrote
++//   void stretch(bool)      INTF_AVR_CONTROL of both engines
++//   void keepVsync()        the vsync interrupt on for kIdleFrames frames, under the interrupt's lock
++//   void sleepMs(unsigned)
++#pragma once
++#include "refresh_table.h"
++
++namespace y700still {
++
++constexpr uint32_t kStillHz = 30;
++constexpr uint32_t kIdleFrames = 12;   // a tenth of a second at 120 Hz: 24 and 30 fps video is no still picture
++constexpr uint32_t kHoldMs = 84;       // msm dpu_encoder_phys.h KICKOFF_TIMEOUT_MS
++
++// 90 and 165 Hz have other lines and back porches: stretched they are no timing Lenovo ever used.
++constexpr bool usable(const y700refresh::HardwareMode &m) { return m.hz == 120u || m.hz == 60u; }
++constexpr uint32_t longLines(const y700refresh::HardwareMode &m) { return m.vtotal() * m.hz / kStillHz; }
++constexpr uint32_t longFrame(const y700refresh::HardwareMode &m) { return longLines(m) * m.htotal(); }
++
++static_assert(longLines(y700refresh::kModes[0]) == 4u + 330u + 3040u + 10226u);   // dtiming@2
++static_assert(longLines(y700refresh::kModes[1]) == longLines(y700refresh::kModes[0]));
++static_assert(longFrame(y700refresh::kModes[0]) == 4u * y700refresh::kModes[0].intfVsyncPeriod());
++
++inline uint32_t load(const uint32_t &v) { return __atomic_load_n(&v, __ATOMIC_SEQ_CST); }
++inline void store(uint32_t &v, uint32_t to) { __atomic_store_n(&v, to, __ATOMIC_SEQ_CST); }
++inline void count(uint32_t &v) { __atomic_fetch_add(&v, 1u, __ATOMIC_RELAXED); }
++
++struct Machine {
++    uint32_t ready = 0;       // the engines have the words of the mode that runs
++    uint32_t stretched = 0;   // the frames are long; written by the interrupt, and by hold() once it gave the interrupt up
++    uint32_t holds = 0;       // who needs the usual frames now
++    uint32_t dead = 0;        // a long frame did not end by itself: off until the next boot
++    uint32_t entered = 0, left = 0, forced = 0, lost = 0;
++
++    // A frame started: the vsync interrupt, under its lock, after the driver decided whether it stays on.
++    template <class Hw> void frameStarted(Hw &hw)
++    {
++        if (load(stretched)) {
++            if (!hw.vsyncOn()) return;
++            hw.stretch(false);
++            store(stretched, 0);
++            count(left);
++            return;
++        }
++        if (!load(ready) || load(holds) || hw.vsyncOn()) return;
++        if (!hw.intact()) {   // something else wrote the engines' words
++            store(ready, 0);
++            count(lost);
++            return;
++        }
++        store(stretched, 1);
++        hw.stretch(true);
++        count(entered);
++    }
++
++    // The usual frames from here to release(), for whoever flushes, waits for a frame or counts lines. May sleep.
++    template <class Hw> void hold(Hw &hw)
++    {
++        __atomic_fetch_add(&holds, 1u, __ATOMIC_SEQ_CST);
++        if (!load(ready) && !load(stretched)) return;
++        hw.keepVsync();   // its lock: an interrupt that did not see this hold is over
++        for (uint32_t ms = 0; load(stretched) && ms < kHoldMs; ++ms) hw.sleepMs(1);
++        if (!load(stretched)) return;
++        store(dead, 1);
++        store(ready, 0);
++        hw.stretch(false);
++        store(stretched, 0);
++        count(forced);
++    }
++    void release() { __atomic_fetch_sub(&holds, 1u, __ATOMIC_SEQ_CST); }
++};
++
++} // namespace y700still
+diff --git a/y700_refresh/test_still.cpp b/y700_refresh/test_still.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff0e02e5699c0e3ea4b5ad1bcf814d40c2ddcf18
+--- /dev/null
++++ b/y700_refresh/test_still.cpp
+@@ -0,0 +1,245 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// still.h against a model of the timing engines, of v0.15.0's vsync gate and of its latch wait.
++#include <atomic>
++#include <cassert>
++#include <cstdio>
++#include <mutex>
++#include <random>
++#include <thread>
++#include "still.h"
++using namespace y700still;
++
++namespace {
++constexpr unsigned kShortUs = 8333;
++
++// DpuFlip.h VblankGate of v0.15.0.
++struct Gate {
++    bool flipBusy = false, enabled = false;
++    uint32_t idleLeft = 0;
++    void begin(uint32_t keep) { flipBusy = true; if (keep > idleLeft) idleLeft = keep; enabled = true; }
++    void end() { flipBusy = false; if (!idleLeft) enabled = false; }
++    void activity(uint32_t n) { if (n > idleLeft) idleLeft = n; enabled = true; }
++    void irq() { if (flipBusy) return; if (idleLeft && --idleLeft) return; enabled = false; }
++    void off() { flipBusy = enabled = false; idleLeft = 0; }
++};
++
++// The panel: time in us. AVR_CONTROL is looked at in the front porch; a 0 there ends a long frame at once.
++struct Panel {
++    Machine m;
++    Gate gate;
++    uint64_t now = 0, start = 0, frames = 0, irqs = 0;
++    unsigned shortUs = kShortUs, cuts = 0, longFrames = 0;
++    bool avr = false, words = true, irqDead = false, paused = false, flushed = false;
++
++    bool vsyncOn() const { return gate.enabled; }
++    bool intact() const { return words; }
++    void stretch(bool on)
++    {
++        if (avr && !on && now - start > shortUs) { ++cuts; frame(); }
++        avr = on;
++    }
++    void keepVsync() { if (!paused && !irqDead) gate.activity(kIdleFrames); }
++    void sleepMs(unsigned ms) { run(ms * 1000); }
++    void frame()
++    {
++        if (now - start > shortUs * 2) ++longFrames;
++        start = now;
++        ++frames;
++        flushed = false;
++        if (!gate.enabled || irqDead) return;
++        ++irqs;
++        gate.irq();
++        m.frameStarted(*this);
++    }
++    void run(uint64_t us)
++    {
++        for (const uint64_t end = now + us; now < end;) {
++            now += 7;
++            if (now - start >= (avr ? 4u * kShortUs : shortUs)) frame();
++        }
++    }
++    // The original flip: the wait's slices are 10 ms, a longer frame could count as a lost interrupt.
++    uint64_t flip()
++    {
++        const uint64_t asked = now;
++        m.hold(*this);
++        assert(!m.stretched && !avr);
++        gate.begin(kIdleFrames);
++        flushed = true;
++        const uint64_t t = now;
++        while (flushed) { run(50); assert(now - t < 20000); }
++        gate.end();
++        m.release();
++        return now - asked;
++    }
++    void panelBegin()
++    {
++        m.hold(*this);
++        assert(!avr);
++        paused = true;
++        gate.off();
++        m.release();
++    }
++};
++
++void still()
++{
++    Panel p;
++    p.m.ready = 1;
++    p.keepVsync();
++    p.run(80000);
++    assert(!p.m.stretched);                     // not yet a tenth of a second
++    p.run(1000000);
++    assert(p.m.stretched && p.m.entered == 1 && p.longFrames >= 25);
++    const uint64_t f = p.frames;
++    p.run(1000000);
++    assert(p.frames - f >= 29 && p.frames - f <= 31);   // 30 Hz
++    uint64_t worst = 0;
++    for (unsigned i = 0; i < 700; ++i) {
++        p.run(150000 + i * 53);
++        assert(p.m.stretched);
++        const uint64_t us = p.flip();
++        if (us > worst) worst = us;
++    }
++    assert(!p.cuts && !p.m.forced && p.m.entered == p.m.left + 0u + (p.m.stretched ? 1 : 0));
++    assert(worst < 43000);
++    std::printf("PASS 30 Hz after 12 frames, 700 ways out, none cut short, first frame at most %llu us\n", (unsigned long long)worst);
++}
++
++void video()
++{
++    for (unsigned fps : {24u, 25u, 30u, 60u, 120u}) {
++        Panel p;
++        p.m.ready = 1;
++        for (unsigned i = 0; i < fps * 3; ++i) { const uint64_t us = p.flip(); if (us < 1000000 / fps) p.run(1000000 / fps - us); }
++        assert(!p.m.entered && !p.longFrames);
++    }
++    std::puts("PASS no long frame between the pictures of 24 to 120 fps");
++}
++
++void off()
++{
++    Panel p;                                    // never switched on: nothing is written
++    p.keepVsync();
++    p.run(3000000);
++    p.flip();
++    p.panelBegin();
++    assert(!p.m.entered && !p.m.forced && !p.m.lost && !p.longFrames);
++
++    Panel q;                                    // switched off in a long frame
++    q.m.ready = 1;
++    q.keepVsync();
++    q.run(500000);
++    assert(q.m.stretched);
++    q.m.hold(q);
++    q.m.ready = 0;
++    q.m.release();
++    assert(!q.m.stretched && !q.cuts);
++    q.run(1000000);
++    assert(q.m.entered == 1);
++    std::puts("PASS off by default, and off in a long frame");
++}
++
++void faults()
++{
++    Panel p;                                    // no interrupt any more: out after 84 ms, and off for good
++    p.m.ready = 1;
++    p.keepVsync();
++    p.run(500000);
++    p.irqDead = true;
++    p.m.hold(p);
++    p.m.release();
++    assert(!p.avr && !p.m.stretched && p.m.dead && !p.m.ready && p.m.forced == 1);
++    p.irqDead = false;
++    p.keepVsync();
++    p.run(1000000);
++    assert(p.m.entered == 1);
++
++    Panel q;                                    // the engines lost the words, as after a wake that programs them anew
++    q.m.ready = 1;
++    q.words = false;
++    q.keepVsync();
++    q.run(1000000);
++    assert(!q.m.entered && q.m.lost == 1 && !q.m.ready && !q.longFrames);
++    std::puts("PASS a lost interrupt and lost words");
++}
++
++void mixed()
++{
++    std::mt19937 rng(30);
++    unsigned entered = 0;
++    for (unsigned round = 0; round < 40; ++round) {
++        Panel p;
++        if (round & 1) p.shortUs = 16667;
++        p.m.ready = 1;
++        for (unsigned i = 0; i < 300; ++i) {
++            p.run(rng() % 400000);
++            switch (rng() % 5) {
++            case 0: p.panelBegin(); p.run(rng() % 300000); assert(!p.avr); p.paused = false; break;
++            case 1: p.keepVsync(); break;
++            case 2:   // another mode: 90 or 165 Hz has no words
++                p.m.hold(p);
++                assert(!p.avr);
++                p.m.ready = rng() & 1;
++                p.m.release();
++                break;
++            default: p.flip();
++            }
++        }
++        assert(!p.cuts && !p.m.forced && !p.m.dead && !p.m.holds);
++        entered += p.m.entered;
++    }
++    assert(entered > 1000);
++    std::printf("PASS 12000 mixed flips, sleeps and mode changes, %u still pictures\n", entered);
++}
++
++// The interrupt on one CPU, two threads that need the usual frames on others.
++void race()
++{
++    struct Hw {
++        std::mutex lock;
++        Gate gate;
++        std::atomic<bool> avr{false}, bad{false};
++        bool vsyncOn() { return gate.enabled; }
++        bool intact() { return true; }
++        void stretch(bool on) { avr = on; }
++        void keepVsync() { std::lock_guard<std::mutex> g(lock); gate.activity(2); }
++        void sleepMs(unsigned) { std::this_thread::sleep_for(std::chrono::microseconds(200)); }
++    } hw;
++    Machine m;
++    m.ready = 1;
++    std::atomic<bool> stop{false};
++    std::thread irq([&] {
++        while (!stop) {
++            { std::lock_guard<std::mutex> g(hw.lock); if (hw.gate.enabled) { hw.gate.irq(); m.frameStarted(hw); } }
++            std::this_thread::yield();
++        }
++    });
++    unsigned turns[2] = {};
++    auto user = [&](unsigned n) {
++        while (!stop) {
++            m.hold(hw);
++            for (unsigned i = 0; i < 50; ++i) if (hw.avr) hw.bad = true;
++            m.release();
++            ++turns[n];
++            std::this_thread::sleep_for(std::chrono::microseconds(n ? 90 : 40));
++        }
++    };
++    std::thread a(user, 0), b(user, 1);
++    std::this_thread::sleep_for(std::chrono::seconds(3));
++    stop = true;
++    a.join(); b.join(); irq.join();
++    assert(!hw.bad && !m.dead && !m.holds && m.entered > 100);
++    std::printf("PASS %u holds against the interrupt, %u long frames between them\n", turns[0] + turns[1], m.entered);
++}
++} // namespace
++
++int main()
++{
++    still();
++    video();
++    off();
++    faults();
++    mixed();
++    race();
++}
 diff --git a/y700_sdhc/make_y700_sensor_pack.py b/y700_sdhc/make_y700_sensor_pack.py
 index 0e5e473315280d41ffc653bd6f60cc45b6249ebc..9284b4b8c71c9ee3c3201d4fbf5c0c161e4e0ea9 100644
 --- a/y700_sdhc/make_y700_sensor_pack.py

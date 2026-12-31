@@ -261,7 +261,9 @@ docker run --rm -v y700-build-root:/root:ro -v "$PWD/out:/o" y700-fetch:local sh
 |---|---|---|
 | `metal-m2731`（稳妥） | v0.15.0 驱动 + v0.17.0 内核，在原机上检查的项目最多 | `v0.17.0` |
 | `metal-v101`（较新） | 再换上 v1.0.1 的内核、图形、视频、温控、存储驱动和 `awdl0` 修复。原机连续运行约 16.7 小时（大部分时间在睡眠），没有自动重启 | `v1.0.1` |
-| `metal-v110`（最新） | 在 `metal-v101` 上换 v1.1.0 的内核、图形、存储驱动。原机只做过首次启动检查，结果正常 | `v1.1.0` |
+| `metal-v110`（最新） | 在 `metal-v101` 上换 v1.1.0 的内核、图形、存储驱动。原机连续运行 25.5 小时，没有自动重启 | `v1.1.0` |
+
+2026-12-31 起，补丁里的显示驱动对以上所有组合都加入了[静止画面降到 30 Hz](NOTES.md#静止画面降到-30-hz)，默认关闭。原机只在 v1.1.0 组合上运行过带这项改动的版本，表中的运行记录都来自加入之前。
 
 `Y700_KERNEL=v1.0.0` 仍可构建，但出现过一次自动重启，不建议使用。
 
@@ -408,6 +410,28 @@ python3 scripts/step4_boot.py $SN dual
 ```sh
 python3 scripts/step3_esp.py $SN esp-metal-m2731.img
 ```
+
+### 触摸启动菜单（可选）
+
+带动画的图形菜单，可以触摸，音量键和电源键照常能用。只换 `macos_esp`，不改 `boot_b`。**先用文字菜单确认两个系统都能启动，再考虑换。** 原机只完成了首次启动：触摸正常，能进 macOS。帧率、反复启动和自动换回旧菜单都没有验证。
+
+需要 Google Chrome、`numpy` 和网络（下载 Noto Sans SC 字体）。`$V` 是第 6 步已经构建好的组合：
+
+```sh
+sh scripts/menu.sh assets      # 图片素材，约 120 MB。系统版本号写在图里，升级后要重新生成
+sh scripts/menu.sh check       # 两组测试都应以 PASS: 0 failures 结尾
+sh scripts/menu.sh build
+docker build --platform linux/arm64 -t y700-qemu:local - < docker/qemu.Dockerfile
+sh scripts/menu.sh qemu        # 在 QEMU 的 UEFI 里运行，应出现 TEST end。模拟环境没有触控芯片，触控失败属正常
+docker run --rm --network none --platform linux/amd64 -v "$PWD:/w" y700-host:local sh /w/scripts/make_esp_metal.sh $V menu
+```
+
+**征得机主同意后**，在 Android 下写入 `python3 scripts/step3_esp.py $SN esp-$V-menu.img`，数据线保持连接。
+
+- 重启、关机和 Fastboot 按钮要长按约 1 秒。点空白处暂停倒计时
+- 素材缺失、损坏或配置有误时，会自动显示原来的文字菜单
+- 旧菜单作为 `UniXNU.prev.efi` 一起写入。依据源码，新菜单连续两次卡死后会换回它，期间平板可能停在 fastboot。这一点没有实测
+- 要退回，在 Android 下写回 `esp-$V.img`
 
 ## 10. 验证与收尾
 

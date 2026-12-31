@@ -23,6 +23,10 @@ Changes taken from later versions of onepluspad-2pro-macos, adapted in the patch
   972bd2b8  Setup Assistant settings after a system change
   5b9963ce  provenance of the 26C91 AppleUSBXHCI ABI data
   v1.0.0    pins/apple.lock.toml and the in-place update tools
+  46097457, efaf434b, 1d74f0fe, 15bc7275
+            the 30 Hz still picture, rewritten in y700_refresh/still.h
+  v1.1.0    touch in the boot menu: y700_menu/TouchSpiTiming.h and
+            TouchSpiTlmm.h unchanged, Nt36523.h after its touch driver
 
 Third-party files inside the patch
   y700_metal/macos-26C91/tools/apfs-tools
@@ -38,6 +42,8 @@ Third-party files inside the patch
   carries its own SPDX tag or .license file.
 
 Other third-party material
+  y700_menu/assets.py draws text with Noto Sans SC (OFL-1.1), which it loads
+  from Google Fonts; neither the font nor the pictures are included.
   tests/update/apfsck-purgeable.patch changes apfsprogs (GPL-2.0-only).
   tests/gpu-device/lazy.py rewrites a test header of onepluspad-2pro-macos in
   a temporary folder; the header itself is not included.
